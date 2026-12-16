@@ -1,0 +1,268 @@
+package tools
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type change struct {
+	kind, path, to string
+	body           []string
+}
+
+func directive(s string) (string, string) {
+	for _, k := range []string{"Add", "Delete", "Update"} {
+		if p, ok := strings.CutPrefix(s, "*** "+k+" File: "); ok {
+			return k, strings.TrimSpace(p)
+		}
+	}
+	return "", ""
+}
+func parsePatch(raw string) ([]change, error) {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n")), "\n")
+	if len(lines) < 3 || lines[0] != "*** Begin Patch" || lines[len(lines)-1] != "*** End Patch" {
+		return nil, fmt.Errorf("expected Begin/End Patch")
+	}
+	var out []change
+	for i := 1; i < len(lines)-1; {
+		kind, path := directive(lines[i])
+		if path == "" {
+			return nil, fmt.Errorf("expected file directive on line %d", i+1)
+		}
+		i++
+		c := change{kind: kind, path: path}
+		if kind == "Update" && strings.HasPrefix(lines[i], "*** Move to: ") {
+			c.to = strings.TrimSpace(strings.TrimPrefix(lines[i], "*** Move to: "))
+			i++
+		}
+		start := i
+		for i < len(lines)-1 {
+			if k, _ := directive(lines[i]); k != "" {
+				break
+			}
+			i++
+		}
+		c.body = lines[start:i]
+		if kind == "Delete" && len(c.body) > 0 {
+			return nil, fmt.Errorf("unexpected delete body")
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+func locate(src, want []string, start int, eof bool) int {
+	if len(want) == 0 {
+		return len(src)
+	}
+	if eof {
+		start = max(start, len(src)-len(want))
+	}
+	for _, norm := range []func(string) string{func(x string) string { return x }, func(x string) string { return strings.TrimRight(x, " \t") }, strings.TrimSpace} {
+		for n := start; n+len(want) <= len(src); n++ {
+			good := true
+			for j, v := range want {
+				if norm(src[n+j]) != norm(v) {
+					good = false
+					break
+				}
+			}
+			if good {
+				return n
+			}
+		}
+	}
+	return -1
+}
+func edit(data string, body []string) (string, error) {
+	sep := "\n"
+	if strings.Contains(data, "\r\n") {
+		sep = "\r\n"
+	}
+	lines := strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	var out []string
+	cursor := 0
+	for i := 0; i < len(body); {
+		if strings.HasPrefix(body[i], "@@") {
+			anchor := strings.TrimSpace(body[i][2:])
+			i++
+			if anchor != "" && !strings.HasPrefix(anchor, "-") {
+				idx := locate(lines, []string{anchor}, cursor, false)
+				if idx < 0 {
+					return "", fmt.Errorf("missing anchor %q", anchor)
+				}
+				out = append(out, lines[cursor:idx+1]...)
+				cursor = idx + 1
+			}
+		}
+		var before, after []string
+		eof := false
+		start := i
+		for i < len(body) && !strings.HasPrefix(body[i], "@@") {
+			l := body[i]
+			i++
+			if l == "*** End of File" {
+				eof = true
+				break
+			}
+			if l == "" {
+				l = " "
+			}
+			switch l[0] {
+			case ' ':
+				before = append(before, l[1:])
+				after = append(after, l[1:])
+			case '-':
+				before = append(before, l[1:])
+			case '+':
+				after = append(after, l[1:])
+			default:
+				return "", fmt.Errorf("bad hunk line %q", l)
+			}
+		}
+		if i == start {
+			return "", fmt.Errorf("empty hunk")
+		}
+		n := locate(lines, before, cursor, eof)
+		if n < 0 {
+			return "", fmt.Errorf("hunk context mismatch")
+		}
+		out = append(out, lines[cursor:n]...)
+		out = append(out, after...)
+		cursor = n + len(before)
+	}
+	out = append(out, lines[cursor:]...)
+	if len(out) == 0 {
+		return "", nil
+	}
+	return strings.Join(out, sep) + sep, nil
+}
+
+// All source and destination checks precede the first replacement. On
+// commit errors, restore the originals in reverse order.
+func (t *Tools) Patch(raw string) (string, error) {
+	if t.Mode == "read-only" {
+		return "", fmt.Errorf("read-only sandbox")
+	}
+	ops, e := parsePatch(raw)
+	if e != nil {
+		return "", e
+	}
+	type replacement struct {
+		path           string
+		old, new       []byte
+		exists, remove bool
+	}
+	var writes []replacement
+	var log strings.Builder
+	used := map[string]bool{}
+	check := func(p string) (string, error) {
+		f, e := t.Resolve(p)
+		if e != nil {
+			return "", e
+		}
+		k := strings.ToLower(f)
+		if used[k] {
+			return "", fmt.Errorf("duplicate patch target %s", p)
+		}
+		used[k] = true
+		return f, nil
+	}
+	for _, op := range ops {
+		f, e := check(op.path)
+		if e != nil {
+			return "", e
+		}
+		w := replacement{path: f}
+		if op.kind == "Add" {
+			if _, e = os.Lstat(f); !os.IsNotExist(e) {
+				return "", fmt.Errorf("file exists or inaccessible: %s", op.path)
+			}
+			var b strings.Builder
+			for _, line := range op.body {
+				if !strings.HasPrefix(line, "+") {
+					return "", fmt.Errorf("add lines need +")
+				}
+				b.WriteString(line[1:] + "\n")
+			}
+			w.new = []byte(b.String())
+		} else {
+			w.old, e = os.ReadFile(f)
+			if e != nil {
+				return "", e
+			}
+			w.exists = true
+			if op.kind == "Delete" {
+				w.remove = true
+			} else {
+				w.new = w.old
+				if len(op.body) > 0 {
+					v, e := edit(string(w.old), op.body)
+					if e != nil {
+						return "", fmt.Errorf("%s: %w", op.path, e)
+					}
+					w.new = []byte(v)
+				}
+				if op.to != "" {
+					dest, e := check(op.to)
+					if e != nil {
+						return "", e
+					}
+					if _, e = os.Lstat(dest); !os.IsNotExist(e) {
+						return "", fmt.Errorf("move destination exists")
+					}
+					writes = append(writes, replacement{path: dest, new: w.new})
+					w.remove = true
+				}
+			}
+		}
+		writes = append(writes, w)
+		fmt.Fprintln(&log, op.kind, op.path, op.to)
+	}
+	for i, w := range writes {
+		if w.remove {
+			e = os.Remove(w.path)
+		} else {
+			e = Atomic(w.path, w.new)
+		}
+		if e != nil {
+			for j := i - 1; j >= 0; j-- {
+				v := writes[j]
+				var undo error
+				if v.exists {
+					undo = Atomic(v.path, v.old)
+				} else {
+					undo = os.Remove(v.path)
+				}
+				if undo != nil {
+					e = fmt.Errorf("%w; rollback failed: %v", e, undo)
+				}
+			}
+			return "", e
+		}
+	}
+	return log.String(), nil
+}
+func Atomic(path string, b []byte) error {
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(path), ".write-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	_, e = f.Write(b)
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	return os.Rename(f.Name(), path)
+}
