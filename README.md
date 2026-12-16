@@ -1,52 +1,52 @@
 # slim-cdx
 
-**A single-file coding CLI for Windows, macOS and Linux.** Version `0.177.4-slim.2` tracks the `0.177.4` interface. The Go implementation uses the standard library and talks directly to API-key providers.
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-Windows x64 includes a verified ripgrep payload and weighs about 11.2 MiB. Linux and macOS use `rg` from PATH when available and include a Go search fallback. No Go installation is needed to run any release binary.
+**`slim-cdx` (`0.177.4-slim.2`)** is an ultra-slim, zero-dependency, API-key-native single-file Go coding CLI for **Windows x64**, **macOS (Apple Silicon & Intel)**, and **Linux (x64 & ARM64)** tracking upstream `0.177.4`.
 
+> **42× smaller** than the 469.3 MiB upstream multi-binary distribution: **6.5–7.2 MiB** on Linux/macOS and **11.16 MiB** on Windows x64 (including a SHA-256-verified `rg.exe` overlay) — stripping 458+ MiB of GStreamer/26 voice DLLs, V8 Code Mode host, 204-RPC cloud daemon, and OAuth bloat.
+>
 > Part of the `slim-*` clean-room coding agent family:
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.348-slim.1`, 88.3 MiB — Node 24 SEA · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.31-slim.1`, 23.6 MiB — Go PE Overlay + Python 3.13.3 + `rg` · Cascade · Swarm · `update_steps` · ACP)
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.177.4-slim.2`, 11.2 MiB — Go PE Overlay + `rg` · 42× smaller · Responses/Chat/Messages · `apply_patch`)
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.348-slim.2`, 87–121 MiB — Node 24 SEA · Skills · Custom Subagents · Hooks · Worktree)
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.31-slim.2`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Cascade · Swarm · `update_steps` · ACP)
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.177.4-slim.2`, 6.5–11.2 MiB — Go + Windows `rg` · 42× smaller · Responses/Chat/Messages · `apply_patch`)
 
 ---
 
-## Highlights / 核心特性
+## Highlights
 
-- **Triple-Protocol Direct API Key Access (三协议直连)**
+- **Triple-Protocol Direct API Key Access**
   - **OpenAI Responses API** (`/v1/responses`, `Authorization: Bearer`)
-  - **OpenAI Chat Completions API** (`/v1/chat/completions`, `Authorization: Bearer`, works with OpenAI, DeepSeek, OpenRouter, Ollama, vLLM)
+  - **OpenAI Chat Completions API** (`/v1/chat/completions`, `Authorization: Bearer` — works with OpenAI, DeepSeek, OpenRouter, Ollama, and vLLM)
   - **Anthropic Messages API** (`/v1/messages`, `x-api-key`)
-  - Persisted credentials with a Windows per-user DACL or Unix `0600` file in a `0700` directory (`auth login [--global]`, `auth status`, `auth logout`) + dynamic secret redaction and stripped subprocess env.
-- **Native execution and file search / 平台适配**
-  - Windows uses `pwsh`, Windows PowerShell 5.1 (UTF-8), then `cmd.exe`. A Job Object closes the process tree. The standalone PE carries `rg.exe` in a SHA-256-verified `CDXOVL01` overlay.
-  - Linux and macOS use `bash`, then `sh`. Shell sessions run in separate process groups. Closing or cancelling a session kills the group, including background jobs that retained the group ID. Unix patches preserve executable permissions on updates and moves.
-  - `doctor` reports the search backend and cache directory. Windows uses `%LOCALAPPDATA%`, Linux uses `$XDG_CACHE_HOME` or `~/.cache`, and macOS uses `~/Library/Caches`. Unix never extracts a Windows executable. Set `CODEX_DISABLE_EMBEDDED_RG=1` to force Go search.
-  - Tool-assisted review and isolated child workspaces use Git when available. Without Git they use workspace text excerpts and filtered directory copies.
+  - Persisted credentials with a Windows per-user DACL or Unix `0600` file inside a `0700` directory (`auth login [--global]`, `auth status`, `auth logout`), dynamic secret redaction, and stripped subprocess environment.
+- **Native Execution & Search**
+  - **Windows**: `pwsh` → Windows PowerShell 5.1 (UTF-8) → `cmd.exe`, Win32 Job Object (`0x2000`) process-tree cleanup, and SHA-256-verified `rg.exe` bundled in a `CDXOVL01` PE Overlay.
+  - **Linux & macOS**: `bash` → `sh` in dedicated process groups (`-pid` SIGKILL cleanup), system `rg` when available with pure-Go search fallback, and preserved executable bits on `apply_patch` updates and moves.
+  - `doctor` reports the search backend and cache directory (`%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` / `~/.cache` on Linux, `~/Library/Caches` on macOS). Set `CODEX_DISABLE_EMBEDDED_RG=1` to force pure-Go search.
 - **Core Coding Agent Engine (`0.177.4` architecture)**
   - **Thread / Turn / Item** persistence (`exec`, `review`, `resume --last`, `fork`, `threads list`, `--json`, `-o`, `--output-schema`, `--ephemeral`, `--worktree`/`-w`).
   - **`apply_patch`** Freeform patch engine (`Add` / `Delete` / `Update` / `Move` / `@@` context hunks), **`exec_command` + `write_stdin`** persistent sessions with output spill, **`update_plan`**, **`request_user_input`**, **`spawn_agent`** (`default`/`explorer`/`worker`/`awaiter`), **`AGENTS.override.md` → `AGENTS.md`** hierarchy (32 KB budget), **90%/95%** context checkpoint compaction, **strictest-wins** policy rules (`allow < prompt < prompt-user < forbidden`), **Agent Skills (`SKILL.md`)**, **Hooks** (Command + HTTP), and **HTTP MCP**.
 
 ---
 
-## Quick Start / 快速开始
+## Quick Start
 
-Choose your [release artifact](https://github.com/takagisangmie/slim-cdx/releases) and compare its SHA-256 with `SHA256SUMS.txt` before use.
+Download the matching asset and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-cdx/releases).
 
-| Platform / 系统 | CPU | File / 文件 |
-| --- | --- | --- |
-| Windows | x64 | `slim-cdx-windows-amd64.exe` |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` |
-| macOS | Intel | `slim-cdx-darwin-amd64` |
-| Linux | x86-64 | `slim-cdx-linux-amd64` |
-| Linux | ARM64 | `slim-cdx-linux-arm64` |
+| Platform | CPU | Release Asset | Size (`v0.177.4-slim.2`) |
+|---|---|---|---:|
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.16 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.64 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.18 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.04 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.50 MiB |
 
-### Linux and macOS
+### macOS and Linux
 
 ```sh
-# Example for Apple Silicon. Substitute the matching filename from the table.
 file=slim-cdx-darwin-arm64
-shasum -a 256 "$file"    # Linux also supports sha256sum "$file"
+shasum -a 256 "$file"    # On Linux: sha256sum "$file"
 chmod +x "$file"
 ./"$file" --version
 ./"$file" auth login --provider responses --model gpt-5
@@ -57,34 +57,24 @@ chmod +x "$file"
 
 ### Windows PowerShell
 
-Check the download with `Get-FileHash .\slim-cdx-windows-amd64.exe` and rename it to `slim-cdx.exe` for the examples below.
-
 ```powershell
-# 1) Configure your API key (Responses / OpenAI Chat / DeepSeek / Anthropic)
-.\slim-cdx.exe auth login --provider responses --model gpt-5
-# Or DeepSeek / OpenAI-compatible:
+Get-FileHash -Algorithm SHA256 .\slim-cdx-windows-amd64.exe
+Copy-Item .\slim-cdx-windows-amd64.exe .\slim-cdx.exe
 .\slim-cdx.exe auth login --provider openai --base-url https://api.deepseek.com --model deepseek-chat
-# Or Anthropic Messages:
-.\slim-cdx.exe auth login --provider anthropic --model claude-sonnet-4-6
-
-# 2) Check status & skills
 .\slim-cdx.exe auth status
 .\slim-cdx.exe skills
-
-# 3) Run single-shot, review, or interactive REPL
 .\slim-cdx.exe exec -p "Inspect the repo and run tests"
-.\slim-cdx.exe review --sandbox read-only "Check edge cases"
 .\slim-cdx.exe
 ```
 
 ---
 
-## Build & Verify from Source / 从源码构建与验证
+## Build & Verify from Source
 
-Use the Go version in [go.mod](go.mod) (1.27.4). A source-only checkout supports native tests without a prebuilt binary or external search asset.
+Requires Go 1.27+ (see [go.mod](go.mod), zero external modules):
 
 ```sh
-# Linux or macOS
+# macOS / Linux
 export CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 go vet ./...
 go test -count=1 ./...
@@ -92,9 +82,8 @@ go build -trimpath -ldflags="-s -w" -o slim-cdx ./cmd/codex-clone
 ./slim-cdx doctor
 ```
 
-For a Windows standalone build, use PowerShell 7 and either supply the pinned `rg.exe` yourself or run the download helper. The helper checks both the ZIP and the extracted file. The build script writes `bin/slim-cdx.exe` and `bin/SHA256SUMS.txt`.
-
 ```powershell
+# Windows (with verified ripgrep overlay)
 $env:GOFLAGS = '-buildvcs=false'
 $env:CGO_ENABLED = '0'
 .\scripts\fetch-rg.ps1 -Destination .build\assets
@@ -105,19 +94,18 @@ go vet ./...
 go test -count=1 ./...
 ```
 
-### CI and release / 自动测试与发布
+[GitHub Actions](.github/workflows/ci-release.yml) runs `go vet ./...` and `go test -count=1 ./...` natively on Ubuntu, macOS, and Windows and publishes all five binaries with `SHA256SUMS.txt` on `v*` tags.
 
-[GitHub Actions](.github/workflows/ci-release.yml) runs `go vet ./...` and `go test -count=1 ./...` natively on Ubuntu, macOS and Windows for pushes and pull requests. A `v*` tag starts publication only after all three jobs pass. The release job builds all five binaries with `CGO_ENABLED=0`, packs the Windows overlay, verifies the checksums and publishes the files with `SHA256SUMS.txt`.
+---
 
-测试覆盖三种 API 的本地模拟服务、工具往返、凭据写入、Shell 会话、进程树回收和搜索回退。Windows 测试检查 DACL、Job Object 和内嵌 rg 缓存恢复。Linux 与 macOS 测试检查 0600/0700 权限、管道输入、进程组清理、sh 回退及脚本可执行权限。交叉编译测试包只验证构建，原生运行结果以各平台 CI 日志为准。
+## Security & Execution Boundaries
 
-### Credentials and execution boundaries / 凭据与执行边界
+- `auth login` writes `.codex-clone/auth.json` (workspace) or `~/.codex-clone/auth.json` (`--global`) atomically with terminal echo disabled and OS access controls.
+- Default workspace mode parses only a small set of literal read-only shell commands directly; approved shell commands run with the current user's privileges. Process groups and Job Objects manage process lifetimes and do not replace an OS filesystem sandbox.
 
-`auth login` uses `.codex-clone/auth.json` in the workspace by default. `--global` selects the user's home directory. Keys are stored in plaintext with OS access controls and atomic replacement. Interactive key entry disables terminal echo. Prefer prompts or protected environment variables to command-line secrets.
+---
 
-默认工作区模式仅直接解析少量只读命令。批准其他 Shell 命令后，进程具有当前用户权限。进程组和 Job Object 负责生命周期管理，不能限制文件系统访问。只在可信目录使用完整权限模式或命令 Hook。
+## Versioning & Disclaimer
 
-## Versioning & Disclaimer / 版本规范与免责声明
-
-- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.177.4-slim.2` tracks upstream `0.177.4`).
-- This is an independent clean-room implementation created for research and local API-key usage. It is **not affiliated with, endorsed by, or sponsored by OpenAI**. No proprietary binaries, source code, or prompts from any commercial product are included. Licensed under [MIT](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Versioning**: `<upstream-version>-slim.<patch>` (e.g., `0.177.4-slim.2` tracks upstream `0.177.4`).
+- **Disclaimer**: Independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by OpenAI.** Licensed under [MIT](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
