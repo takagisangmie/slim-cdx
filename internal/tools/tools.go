@@ -69,7 +69,7 @@ func (t *Tools) Specs() []provider.Tool {
 		Spec("read_file", "Read numbered lines, using one-based offset.", "path offset?:integer limit?:integer"),
 		Spec("list_directory", "List entries at a path.", "path? offset?:integer limit?:integer"),
 		Spec("search_files", "Search file contents with a regular expression.", "pattern path? glob? limit?:integer offset?:integer"),
-		Spec("exec_command", "Start a PowerShell command. Poll a returned session_id. Restricted sessions support literal pwd, ls, cat, echo.", "cmd workdir? yield_time_ms?:integer max_output_tokens?:integer"),
+		Spec("exec_command", "Start a "+shellDescription+" command. Poll a returned session_id. Restricted sessions support literal pwd, ls, cat, echo.", "cmd workdir? yield_time_ms?:integer max_output_tokens?:integer"),
 		Spec("write_stdin", "Write to a session or poll with empty chars.", "session_id:integer chars? yield_time_ms?:integer max_output_tokens?:integer"),
 		Spec("update_plan", "Set plan, an array of {step,status} with pending, in_progress or completed.", "plan:array explanation?"),
 		Spec("request_user_input", "Ask questions as {id,question,options:[{label,description}]} objects.", "questions:array")}
@@ -188,8 +188,7 @@ func (t *Tools) Search(ctx context.Context, a Object) (string, error) {
 		return "", e
 	}
 	var lines []string
-	exe, _ := os.Executable()
-	rg, _ := overlay.Extract(exe, os.Getenv("LOCALAPPDATA"))
+	rg, _ := overlay.SearchBinary()
 	for i := 0; i < len(files); {
 		if e = ctx.Err(); e != nil {
 			return "", e

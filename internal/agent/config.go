@@ -176,7 +176,7 @@ func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 	var all []provider.Tool
 	for server, url := range a.Config.Servers {
 		r := remote{url: url}
-		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "codex-clone", "version": "0.177.4-slim"}}); e != nil {
+		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.177.4-slim.2"}}); e != nil {
 			return nil, e
 		}
 		if _, e := r.rpc(ctx, "notifications/initialized", Object{}); e != nil {

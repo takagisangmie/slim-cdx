@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 )
 
 const Digest = "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64"
@@ -110,4 +112,34 @@ func Extract(exe, local string) (string, error) {
 		}
 	}
 	return path, nil
+}
+
+// CacheDir follows LOCALAPPDATA, XDG_CACHE_HOME or ~/Library/Caches.
+func CacheDir() string {
+	root, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "codex-clone")
+}
+
+// SearchBinary returns the executable and whether it came from a verified PE.
+// An empty path selects the built-in Go implementation.
+func SearchBinary() (string, bool) {
+	if os.Getenv("CODEX_DISABLE_EMBEDDED_RG") == "1" {
+		return "", false
+	}
+	if runtime.GOOS == "windows" {
+		exe, e := os.Executable()
+		local, err := os.UserCacheDir()
+		if e == nil && err == nil {
+			if p, err := Extract(exe, local); err == nil {
+				return p, true
+			}
+		}
+	}
+	if path, err := exec.LookPath("rg"); err == nil {
+		return path, false
+	}
+	return "", false
 }

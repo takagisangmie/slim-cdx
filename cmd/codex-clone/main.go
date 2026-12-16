@@ -17,11 +17,10 @@ import (
 	"slim/internal/tools"
 	"slim/prompts"
 	"strings"
-	"syscall"
 )
 
-const version = "0.177.4-slim.1"
-const help = `slim-cdx 0.177.4-slim.1
+const version = "0.177.4-slim.2"
+const help = "slim-cdx " + version + `
   exec|review [flags] [prompt]    prompt also accepted via stdin or -p
   resume (--last|THREAD_ID) [prompt]    fork [THREAD_ID]    threads list
   auth login|status|logout [--global]   skills    doctor
@@ -204,7 +203,7 @@ func run(ctx context.Context, args []string) error {
 		switch rest[0] {
 		case "login":
 			if auth.Key == "" {
-				auth.Key, e = readKey(ask)
+				auth.Key, e = security.ReadKey(ask)
 				if e != nil {
 					return e
 				}
@@ -231,9 +230,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch cmd {
 	case "doctor":
-		exe, _ := os.Executable()
-		rg, err := overlay.Extract(exe, os.Getenv("LOCALAPPDATA"))
-		printJSON(agent.Object{"version": version, "workspace": root, "auth": auth.Status(), "embedded_rg": err == nil, "rg_path": rg, "sandbox": t.Mode})
+		rg, embedded := overlay.SearchBinary()
+		printJSON(agent.Object{"version": version, "workspace": root, "auth": auth.Status(), "embedded_rg": embedded, "cache_dir": overlay.CacheDir(), "rg_path": rg, "sandbox": t.Mode})
 		return nil
 	case "skills":
 		printJSON(agent.Skills(agent.Project(root)))
@@ -408,7 +406,7 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			printJSON(agent.Skills(agent.Project(a.Tools.Root)))
 		case "/login":
 			if value == "" {
-				value, e = readKey(ask)
+				value, e = security.ReadKey(ask)
 				if e != nil {
 					return e
 				}
@@ -428,17 +426,4 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			}
 		}
 	}
-}
-func readKey(ask func(string) (string, error)) (string, error) {
-	in := syscall.Handle(os.Stdin.Fd())
-	var mode uint32
-	if syscall.GetConsoleMode(in, &mode) == nil {
-		set := syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleMode")
-		if ok, _, err := set.Call(uintptr(in), uintptr(mode&^4)); ok == 0 {
-			return "", err
-		}
-		defer set.Call(uintptr(in), uintptr(mode))
-		defer fmt.Fprintln(os.Stderr)
-	}
-	return ask("API key:")
 }

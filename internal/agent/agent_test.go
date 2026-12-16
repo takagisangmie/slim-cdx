@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slim/internal/provider"
 	"slim/internal/security"
 	"slim/internal/tools"
@@ -75,6 +76,7 @@ func TestSkills(t *testing.T) {
 	d := t.TempDir()
 	home := t.TempDir()
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
 	t.Setenv("CODEX_SKILLS_DIR", "")
 	for k, p := range map[string]string{"x": filepath.Join(d, ".agents", "skills"), "y": filepath.Join(d, ".codex", "skills"), "z": filepath.Join(home, ".agents", "skills")} {
 		put(t, filepath.Join(p, k, "SKILL.md"), "---\nname: "+k+"\ndescription: short\n---\nbody not in catalog")
@@ -218,7 +220,11 @@ func TestHooksAndMCP(t *testing.T) {
 func TestCommandHook(t *testing.T) {
 	a := tester(t, func(w http.ResponseWriter, r *http.Request) {})
 	a.Tools.Mode = "danger-full-access"
-	a.Config.Hooks = map[string][]Hook{"Stop": {{Command: `$v=[Console]::In.ReadToEnd() | ConvertFrom-Json; if ($v.event -eq 'Stop') { [Console]::WriteLine('{"decision":"block","reason":"hook test"}') }`}}}
+	command := `$v=[Console]::In.ReadToEnd() | ConvertFrom-Json; if ($v.event -eq 'Stop') { [Console]::WriteLine('{"decision":"block","reason":"hook test"}') }`
+	if runtime.GOOS != "windows" {
+		command = `IFS= read -r payload; case "$payload" in *'"event":"Stop"'*) printf '%s\n' '{"decision":"block","reason":"hook test"}';; esac`
+	}
+	a.Config.Hooks = map[string][]Hook{"Stop": {{Command: command}}}
 	if e := a.hook(t.Context(), "Stop", Object{}); e == nil || !strings.Contains(e.Error(), "hook test") {
 		t.Fatal(e)
 	}

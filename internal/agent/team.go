@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slim/internal/provider"
 	"slim/internal/security"
 	"slim/internal/tools"
@@ -53,7 +54,7 @@ func isolate(ctx context.Context, src, id string) (string, error) {
 		return "", e
 	}
 	if _, e = os.Stat(filepath.Join(src, ".git")); e == nil {
-		if git, e := exec.LookPath("git.exe"); e == nil {
+		if git, e := exec.LookPath("git"); e == nil {
 			cmd := exec.CommandContext(ctx, git, "-C", src, "worktree", "add", "--detach", dest, "HEAD")
 			cmd.Env = security.Env()
 			if b, e := cmd.CombinedOutput(); e != nil {
@@ -87,7 +88,20 @@ func isolate(ctx context.Context, src, id string) (string, error) {
 		if e != nil {
 			return e
 		}
-		return tools.Atomic(target, data)
+		if e = tools.Atomic(target, data); e != nil {
+			return e
+		}
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		info, e := d.Info()
+		if e != nil {
+			return e
+		}
+		if info.Mode()&0111 != 0 {
+			return os.Chmod(target, 0700)
+		}
+		return nil
 	})
 	return dest, e
 }

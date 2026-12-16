@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -156,6 +157,7 @@ func (t *Tools) Patch(raw string) (string, error) {
 		path           string
 		old, new       []byte
 		exists, remove bool
+		mode           os.FileMode
 	}
 	var writes []replacement
 	var log strings.Builder
@@ -165,7 +167,10 @@ func (t *Tools) Patch(raw string) (string, error) {
 		if e != nil {
 			return "", e
 		}
-		k := strings.ToLower(f)
+		k := f
+		if runtime.GOOS != "linux" {
+			k = strings.ToLower(k)
+		}
 		if used[k] {
 			return "", fmt.Errorf("duplicate patch target %s", p)
 		}
@@ -191,6 +196,11 @@ func (t *Tools) Patch(raw string) (string, error) {
 			}
 			w.new = []byte(b.String())
 		} else {
+			st, err := os.Stat(f)
+			if err != nil {
+				return "", err
+			}
+			w.mode = st.Mode().Perm()
 			w.old, e = os.ReadFile(f)
 			if e != nil {
 				return "", e
@@ -215,7 +225,7 @@ func (t *Tools) Patch(raw string) (string, error) {
 					if _, e = os.Lstat(dest); !os.IsNotExist(e) {
 						return "", fmt.Errorf("move destination exists")
 					}
-					writes = append(writes, replacement{path: dest, new: w.new})
+					writes = append(writes, replacement{path: dest, new: w.new, mode: w.mode})
 					w.remove = true
 				}
 			}
@@ -227,14 +237,14 @@ func (t *Tools) Patch(raw string) (string, error) {
 		if w.remove {
 			e = os.Remove(w.path)
 		} else {
-			e = Atomic(w.path, w.new)
+			e = atomicFile(w.path, w.new, w.mode)
 		}
 		if e != nil {
 			for j := i - 1; j >= 0; j-- {
 				v := writes[j]
 				var undo error
 				if v.exists {
-					undo = Atomic(v.path, v.old)
+					undo = atomicFile(v.path, v.old, v.mode)
 				} else {
 					undo = os.Remove(v.path)
 				}
@@ -247,7 +257,9 @@ func (t *Tools) Patch(raw string) (string, error) {
 	}
 	return log.String(), nil
 }
-func Atomic(path string, b []byte) error {
+func Atomic(path string, b []byte) error { return atomicFile(path, b, 0) }
+
+func atomicFile(path string, b []byte, mode os.FileMode) error {
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
@@ -256,6 +268,13 @@ func Atomic(path string, b []byte) error {
 		return e
 	}
 	defer os.Remove(f.Name())
+	// Retain Unix executable bits on replaced scripts.
+	if runtime.GOOS != "windows" && mode != 0 {
+		if e = f.Chmod(mode); e != nil {
+			f.Close()
+			return e
+		}
+	}
 	_, e = f.Write(b)
 	ce := f.Close()
 	if e != nil {

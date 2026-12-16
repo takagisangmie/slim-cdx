@@ -13,7 +13,9 @@ try {
     go run -buildvcs=false ./cmd/pack-overlay -in $raw -assets $Assets -out bin/slim-cdx.exe
     if ($LASTEXITCODE) { throw 'Packing failed' }
     $exe = Get-Item -LiteralPath bin/slim-cdx.exe
-    Write-Output "$($exe.Name) $($exe.Length) B SHA256 $((Get-FileHash -LiteralPath $exe.FullName).Hash)"
+    $digest = (Get-FileHash -LiteralPath $exe.FullName).Hash
+    Set-Content -LiteralPath bin/SHA256SUMS.txt -Encoding ascii -Value "$($digest.ToLowerInvariant())  $($exe.Name)"
+    Write-Output "$($exe.Name) $($exe.Length) B SHA256 $digest"
 } finally {
     if ($raw -and (Test-Path -LiteralPath $raw)) { Remove-Item -LiteralPath $raw }
     $env:CGO_ENABLED = $old

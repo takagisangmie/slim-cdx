@@ -250,7 +250,7 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 }
 func Review(ctx context.Context, t *tools.Tools) string {
 	if _, e := os.Stat(filepath.Join(t.Root, ".git")); e == nil {
-		if git, e := exec.LookPath("git.exe"); e == nil {
+		if git, e := exec.LookPath("git"); e == nil {
 			cmd := exec.CommandContext(ctx, git, "-C", t.Root, "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", ":(exclude).codex-clone/**", ":(exclude).env*")
 			cmd.Env = security.Env()
 			if b, e := cmd.Output(); e == nil && len(b) > 0 {

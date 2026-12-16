@@ -1,7 +1,6 @@
 package security
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
-	"unsafe"
 )
 
 var secrets struct {
@@ -145,59 +142,6 @@ func Resolve(cli Auth, paths ...string) (Auth, error) {
 	Register(v.Key)
 	return v, nil
 }
-func SaveAuth(path string, c Auth) error {
-	if c.Key == "" {
-		return fmt.Errorf("API key required")
-	}
-	t, e := syscall.OpenCurrentProcessToken()
-	if e != nil {
-		return e
-	}
-	defer t.Close()
-	user, e := t.GetTokenUser()
-	if e != nil {
-		return e
-	}
-	sid, e := user.User.Sid.String()
-	if e != nil {
-		return e
-	}
-	sddl, _ := syscall.UTF16PtrFromString("D:P(A;;FA;;;" + sid + ")")
-	var sd uintptr
-	ok, _, e := syscall.NewLazyDLL("advapi32.dll").NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW").Call(uintptr(unsafe.Pointer(sddl)), 1, uintptr(unsafe.Pointer(&sd)), 0)
-	if ok == 0 {
-		return e
-	}
-	defer syscall.LocalFree(syscall.Handle(sd))
-	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
-		return e
-	}
-	tmp := path + "." + rand.Text()
-	p, e := syscall.UTF16PtrFromString(tmp)
-	if e != nil {
-		return e
-	}
-	sa := syscall.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(sa))
-	h, e := syscall.CreateFile(p, syscall.GENERIC_WRITE, 0, &sa, syscall.CREATE_NEW, syscall.FILE_ATTRIBUTE_NORMAL, 0)
-	if e != nil {
-		return e
-	}
-	f := os.NewFile(uintptr(h), tmp)
-	defer os.Remove(tmp)
-	e = json.NewEncoder(f).Encode(c)
-	if e == nil {
-		e = f.Sync()
-	}
-	ce := f.Close()
-	if e != nil {
-		return e
-	}
-	if ce != nil {
-		return ce
-	}
-	return os.Rename(tmp, path)
-}
 
 var levels = []string{"allow", "prompt", "prompt-user", "forbidden"}
 
@@ -215,7 +159,7 @@ func Merge(normal, managed []string) (string, error) {
 	return levels[n], nil
 }
 
-// Check each existing component, including junctions and DOS short names.
+// Check each existing component, without following symbolic links or junctions.
 func Safe(root, path string, internal bool) (string, error) {
 	if path == "" {
 		path = "."
@@ -236,7 +180,7 @@ func Safe(root, path string, internal bool) (string, error) {
 	}
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		low := strings.ToLower(part)
-		if strings.ContainsAny(part, ":~") || strings.TrimRight(part, ". ") != part || !internal && (low == ".git" || low == ".codex-clone" || low == ".ssh" || low == ".gnupg" || low == ".aws" || low == ".env" || strings.HasPrefix(low, ".env.") || low == "auth.json") {
+		if invalidComponent(part) || !internal && (low == ".git" || low == ".codex-clone" || low == ".ssh" || low == ".gnupg" || low == ".aws" || low == ".env" || strings.HasPrefix(low, ".env.") || low == "auth.json") {
 			return "", fmt.Errorf("protected path: %s", part)
 		}
 		cur = filepath.Join(cur, part)
@@ -247,8 +191,8 @@ func Safe(root, path string, internal bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if st.Sys().(*syscall.Win32FileAttributeData).FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return "", fmt.Errorf("reparse point rejected: %s", cur)
+		if isLink(st) {
+			return "", fmt.Errorf("linked path rejected: %s", cur)
 		}
 	}
 	return cur, nil

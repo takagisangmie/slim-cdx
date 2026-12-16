@@ -1,3 +1,5 @@
+//go:build windows
+
 package overlay
 
 import (
@@ -15,7 +17,18 @@ func TestOverlayIntegrity(t *testing.T) {
 	t.Setenv("CODEX_DISABLE_EMBEDDED_RG", "")
 	base, exe := filepath.Join(dir, "base"), filepath.Join(dir, "clone.exe")
 	os.WriteFile(base, []byte("MZ"), 0600)
-	if e := Pack(base, filepath.Join(assets, "rg.exe"), exe); e != nil {
+	asset := filepath.Join(assets, "rg.exe")
+	if _, err := os.Stat(asset); os.IsNotExist(err) && os.Getenv("CODEX_ASSETS_DIR") == "" {
+		// A source-only checkout still has to reject untrusted or missing assets.
+		if _, err = Extract(base, dir); err == nil {
+			t.Fatal("base missing overlay")
+		}
+		if err = Pack(base, base, exe); err == nil {
+			t.Fatal("untrusted asset")
+		}
+		return
+	}
+	if e := Pack(base, asset, exe); e != nil {
 		t.Fatal(e)
 	}
 	p, e := Extract(exe, dir)
