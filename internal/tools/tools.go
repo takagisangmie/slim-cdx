@@ -74,7 +74,7 @@ func (t *Tools) Specs() []provider.Tool {
 		Spec("update_plan", "Set plan, an array of {step,status} with pending, in_progress or completed.", "plan:array explanation?"),
 		Spec("request_user_input", "Ask questions as {id,question,options:[{label,description}]} objects.", "questions:array")}
 	if t.Mode != "read-only" && !t.PlanOnly {
-		desc = append(desc, Spec("apply_patch", "Submit *** Begin Patch then *** Add File: path (+lines), *** Delete File: path or *** Update File: path with optional *** Move to: path and @@ hunks using space/-/+ lines. Finish with *** End Patch.", "patch"))
+		desc = append(desc, Spec("write_file", "Atomically create or replace one file with its complete text. Use apply_patch for partial edits.", "path content"), Spec("apply_patch", "Submit *** Begin Patch then *** Add File: path (+lines), *** Delete File: path or *** Update File: path with optional *** Move to: path and @@ hunks using space/-/+ lines. Finish with *** End Patch.", "patch"))
 	}
 	return desc
 }
@@ -298,6 +298,31 @@ func (t *Tools) Run(ctx context.Context, name string, a Object) (string, error) 
 	}
 	off, lim := page(a)
 	switch name {
+	case "write_file":
+		if t.Mode == "read-only" || t.PlanOnly {
+			return "", fmt.Errorf("file writes disabled")
+		}
+		content, ok := a["content"].(string)
+		if path == "" || !ok {
+			return "", fmt.Errorf("write_file needs a path and string content")
+		}
+		target, err := t.Resolve(path)
+		if err != nil {
+			return "", err
+		}
+		var mode os.FileMode
+		if info, err := os.Lstat(target); err == nil {
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("expected a regular file")
+			}
+			mode = info.Mode().Perm()
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		if err = atomicFile(target, []byte(content), mode); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Wrote %d bytes to %s", len(content), path), nil
 	case "apply_patch":
 		if t.PlanOnly {
 			return "", fmt.Errorf("Plan mode")

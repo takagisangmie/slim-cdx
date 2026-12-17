@@ -2,14 +2,14 @@
 
 [英文版](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.178.0-slim.1`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
+**`slim-cdx`（`0.178.0-slim.2`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
 
-Windows 版为 **11.20 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.56–7.22 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
+Windows 版为 **11.22 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.56–7.24 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
 
 > 同系列的三个项目
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.2`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.2`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.1`，6.6–11.2 MiB —— 零遥测 · 三种模型协议和多文件补丁）
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.3`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.3`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.2`，6.6–11.2 MiB —— 零遥测 · 三种模型协议和多文件补丁）
 
 ---
 
@@ -29,6 +29,24 @@ Windows 版为 **11.20 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余�
   - **`apply_patch`** 自由格式补丁引擎（增/删/改/移与 `@@` 上下文匹配）、**`exec_command` + `write_stdin`** 持久命令会话与长输出落盘、**`update_plan`**、**`request_user_input`**、**`spawn_agent`**（`default`/`explorer`/`worker`/`awaiter`）、**`AGENTS.override.md` → `AGENTS.md`** 树形优先级（32 KB 预算）、**90%/95%** 上下文检查点压缩、**按最严格的规则执行**（`allow < prompt < prompt-user < forbidden`）、**技能（`SKILL.md`）**、**钩子**（命令 + HTTP）与 **HTTP MCP**。
 
 ---
+
+## 输出上限与截断恢复
+
+每次模型请求默认最多输出 **32,768 个词元**。每次 HTTP 请求的默认超时为 **10 分钟（600 秒）**，包含读取流式响应的时间。
+
+可通过命令行参数 `--max-tokens N` 或环境变量 `CODEX_MAX_TOKENS` 将输出上限设为正整数，命令行优先。Anthropic Messages 与 OpenAI Chat 使用 `max_tokens`，Responses 使用 `max_output_tokens`。请按模型支持的上限设置。
+
+```powershell
+$env:CODEX_MAX_TOKENS = '20480'
+.\slim-cdx.exe exec '检查失败的测试'
+.\slim-cdx.exe exec --max-tokens 24576 --json '修复解析器并运行测试'
+```
+
+如果模型耗尽输出额度且没有调用工具，助手会要求模型继续执行。每次用户输入最多自动续写两次，目标模式的自动续轮也共用这两次机会。每次续写都会发出 `max_tokens_continuation` 告警。第三次仍然截断时，命令返回 `max_tokens_truncated` 和非零退出码。截断的答复不会把目标标记为完成，也不会覆盖最终输出文件。
+
+参数不完整的工具调用不会执行。助手会收到与原调用编号关联的错误结果，提示分批重试，每次写入一到两个文件。Anthropic 的错误结果带有 `is_error: true`。同一批次中的完整调用仍会正常执行。用 `list_directory` 和 `read_file` 检查项目，用 `apply_patch` 精准修改，用 `write_file` 写入完整文件。文件工具遵守工作区边界和编辑权限规则。
+
+Anthropic 请求最多设置三个临时 `cache_control` 缓存断点，分别位于非空系统文本、最后一个工具定义和最新用户消息中最后一个非思考内容块。移动断点仅写入当前请求，不会残留在历史消息中，也不会标记思考块。实际缓存命中取决于服务端。
 
 ## 目标与自动续轮
 
@@ -78,12 +96,12 @@ printf '新增约束' | slim-cdx exec fork --last '尝试另一种方案'
 
 前往 [发布页](https://github.com/takagisangmie/slim-cdx/releases) 下载对应平台单文件及 `SHA256SUMS.txt`。
 
-| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.1`） |
+| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.2`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.20 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.67 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.22 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.08 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.22 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.70 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.24 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.10 MiB |
 | Linux | ARM64 | `slim-cdx-linux-arm64` | 6.56 MiB |
 
 ### macOS 与 Linux
@@ -151,5 +169,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.1` 对应上游 `0.178.0`）。
+- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.2` 对应上游 `0.178.0`）。
 - **免责声明**　本项目是供研究与本地使用的独立洁净室实现，**与 OpenAI 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 随附组件见[第三方声明](THIRD_PARTY_NOTICES.md)。

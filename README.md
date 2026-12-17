@@ -2,14 +2,14 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-cdx` (`0.178.0-slim.1`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
+**`slim-cdx` (`0.178.0-slim.2`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
 
-The Windows build is **11.20 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.56–7.22 MiB** and use either system ripgrep or the built-in search.
+The Windows build is **11.22 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.56–7.24 MiB** and use either system ripgrep or the built-in search.
 
 > Related projects in the `slim-*` family
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.2`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.2`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.1`, 6.6–11.2 MiB — Go + Windows `rg` · Zero Telemetry · 42× smaller · Responses/Chat/Messages · `apply_patch`)
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.3`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.3`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.2`, 6.6–11.2 MiB — Go + Windows `rg` · Zero Telemetry · 42× smaller · Responses/Chat/Messages · `apply_patch`)
 
 ---
 
@@ -29,6 +29,23 @@ The Windows build is **11.20 MiB** including a SHA-256-verified `rg.exe`. Linux 
   - **`apply_patch`** Freeform patch engine (`Add` / `Delete` / `Update` / `Move` / `@@` context hunks), **`exec_command` + `write_stdin`** persistent sessions with output spill, **`update_plan`**, **`request_user_input`**, **`spawn_agent`** (`default`/`explorer`/`worker`/`awaiter`), **`AGENTS.override.md` → `AGENTS.md`** hierarchy (32 KB budget), **90%/95%** context checkpoint compaction, **strictest-wins** policy rules (`allow < prompt < prompt-user < forbidden`), **Agent Skills (`SKILL.md`)**, **Hooks** (Command + HTTP), and **HTTP MCP**.
 
 ---
+
+## Output limits and interrupted calls
+
+The default output budget is **32,768 tokens per model request**. The default HTTP timeout is **10 minutes (600 seconds)** per attempt, including the time spent reading a streamed response.
+
+Set a positive integer with `--max-tokens N` or `CODEX_MAX_TOKENS` to change the output budget. The CLI flag takes precedence. Anthropic Messages and OpenAI Chat receive `max_tokens`, while Responses receives `max_output_tokens`. Choose a limit supported by your model.
+
+```sh
+CODEX_MAX_TOKENS=20480 slim-cdx exec 'Inspect the failing tests'
+slim-cdx exec --max-tokens 24576 --json 'Fix the parser and test it'
+```
+
+If the model exhausts its budget without a tool call, the CLI requests continuation at most twice per user input, including automatic goal turns. Each attempt emits a `max_tokens_continuation` warning. A third interruption returns `max_tokens_truncated` and a nonzero exit status. A partial answer cannot complete a goal or replace the final output file.
+
+Incomplete tool arguments never reach the tool. The assistant receives an error result linked to the original call ID and guidance to retry in batches of one or two files. Anthropic error results carry `is_error: true`. Complete calls in the same response still run. Use `list_directory` and `read_file` for inspection, `apply_patch` for focused edits, and `write_file` for a complete file. File tools honor workspace protections and edit policies.
+
+For Anthropic requests, the client sets up to three ephemeral `cache_control` breakpoints on the nonempty system text, the last tool definition and the last eligible block of the newest user message. Thinking blocks are excluded. The moving marker is added to the outgoing request only. Actual cache reuse depends on the provider.
 
 ## Goals and automatic follow-up
 
@@ -78,12 +95,12 @@ The workspace ledger at `.codex-clone/spending.json` tracks UTC calendar months 
 
 Download the matching asset and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-cdx/releases).
 
-| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.1`) |
+| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.2`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.20 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.67 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.22 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.08 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.22 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.70 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.24 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.10 MiB |
 | Linux | ARM64 | `slim-cdx-linux-arm64` | 6.56 MiB |
 
 ### macOS and Linux
@@ -151,5 +168,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.1` tracks upstream `0.178.0`).
+- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.2` tracks upstream `0.178.0`).
 - This independent clean-room implementation is intended for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by OpenAI.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

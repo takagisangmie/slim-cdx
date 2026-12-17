@@ -68,8 +68,9 @@ func (a *Agent) Run(ctx context.Context, prompt string, autonomous bool) (string
 	if !autonomous {
 		maxTurns = 1
 	}
+	remaining := maxContinuations
 	for n := 1; ; n++ {
-		answer, err := a.Turn(ctx, prompt)
+		answer, err := a.turnWithRecovery(ctx, prompt, &remaining)
 		if err != nil || !a.continueGoal || !autonomous {
 			return answer, err
 		}

@@ -20,11 +20,13 @@ import (
 	"strings"
 )
 
-const version = "0.178.0-slim.1"
-const help = "slim-cdx " + version + `
+const version = "0.178.0-slim.2"
+
+var help = "slim-cdx " + version + `
   exec|review [flags] [prompt]    prompt also accepted via stdin or -p
   [exec] resume|fork [--last|THREAD_ID] [prompt]    threads list
   --goal OBJECTIVE --max-turns N --effort LEVEL
+  --max-tokens N    output limit (CODEX_MAX_TOKENS, default ` + strconv.Itoa(provider.DefaultMaxTokens) + `)
   REPL: /goal OBJECTIVE|status|clear    /persistent    /status
   auth login|status|logout [--global]   skills    doctor
   mcp add NAME URL | mcp list | mcp remove NAME
@@ -35,6 +37,7 @@ const help = "slim-cdx " + version + `
 No arguments starts the interactive terminal. /exit quits.`
 
 type options struct {
+	maxTokens                                            int
 	explicit                                             map[string]bool
 	goal, turns                                          string
 	auth                                                 security.Auth
@@ -45,7 +48,8 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	v := options{explicit: map[string]bool{}, root: ".", mode: "workspace-write", approval: "on-request"}
-	flags := map[string]*string{"--goal": &v.goal, "--max-turns": &v.turns, "--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
+	var tokens string
+	flags := map[string]*string{"--max-tokens": &tokens, "--goal": &v.goal, "--max-turns": &v.turns, "--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
 	for i := 0; i < len(args); i++ {
 		k, s, has := strings.Cut(args[i], "=")
 		if k == "--" {
@@ -94,6 +98,19 @@ func parse(args []string) (options, error) {
 			}
 			v.args = append(v.args, args[i])
 		}
+	}
+	source := "--max-tokens"
+	if !v.explicit[source] {
+		source = "CODEX_MAX_TOKENS"
+		tokens = os.Getenv(source)
+	}
+	v.maxTokens = provider.DefaultMaxTokens
+	if v.explicit["--max-tokens"] || tokens != "" {
+		n, e := strconv.Atoi(tokens)
+		if e != nil || n < 1 {
+			return v, fmt.Errorf("%s must be a positive integer", source)
+		}
+		v.maxTokens = n
 	}
 	if v.bypass {
 		v.explicit["--sandbox"] = true
@@ -290,7 +307,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		runtimeConfig.MaxGoalTurns = n
 	}
-	a := &agent.Agent{Tools: t, Approval: v.approval, Config: runtimeConfig, Team: agent.NewTeam(ctx), Thread: thread, Ephemeral: v.ephemeral, Model: auth.Model, Effort: v.effort, Warning: os.Stderr, Client: provider.Client{Provider: auth.Provider, BaseURL: auth.Base, Key: auth.Key}}
+	a := &agent.Agent{Tools: t, Approval: v.approval, Config: runtimeConfig, Team: agent.NewTeam(ctx), Thread: thread, Ephemeral: v.ephemeral, Model: auth.Model, Effort: v.effort, Warning: os.Stderr, Client: provider.Client{MaxTokens: v.maxTokens, Provider: auth.Provider, BaseURL: auth.Base, Key: auth.Key}}
 	defer a.Team.Close()
 	if v.events {
 		a.Events = os.Stdout

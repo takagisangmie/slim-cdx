@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -107,6 +108,10 @@ func (a *Agent) system() string {
 	return base + "\nHandoff notes:\n" + a.Thread.Checkpoint + "\n" + docs
 }
 func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
+	// Invalid input must not reach hooks, approval prompts, MCP or file tools.
+	if b.InputError != "" {
+		return "", errors.New(b.InputError)
+	}
 	decision, e := a.Config.Decision(b.Name)
 	if e != nil {
 		return "", e
@@ -151,7 +156,18 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 	}
 	return result, e
 }
-func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err error) {
+
+const maxContinuations = 2
+const continuationPrompt = "The previous response reached max_tokens. Continue now with direct tool calls. Write only 1-2 files per call and keep reasoning brief."
+
+var ErrMaxTokensTruncated = errors.New("max_tokens_truncated: output still truncated after two continuations without a tool call")
+
+func (a *Agent) Turn(ctx context.Context, prompt string) (string, error) {
+	remaining := maxContinuations
+	return a.turnWithRecovery(ctx, prompt, &remaining)
+}
+
+func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *int) (answer string, err error) {
 	a.continueGoal = false
 	a.turn = rand.Text()
 	if a.ID == "" {
@@ -159,7 +175,11 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 	}
 	defer func() {
 		if err != nil {
-			a.emit("turn.failed", Object{"error": err.Error()})
+			data := Object{"error": err.Error()}
+			if errors.Is(err, ErrMaxTokensTruncated) {
+				data["code"] = "max_tokens_truncated"
+			}
+			a.emit("turn.failed", data)
 		}
 	}()
 	if err = a.emit("thread.started", Object{"parent": a.Thread.Parent}); err != nil {
@@ -206,7 +226,7 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 		if estimate() >= full {
 			return "", fmt.Errorf("effective context window exhausted (%d)", full)
 		}
-		req := provider.Request{System: system, Model: a.Model, Effort: a.Effort, Messages: t.Messages, Tools: specs}
+		req := provider.Request{MaxTokens: a.Client.MaxTokens, System: system, Model: a.Model, Effort: a.Effort, Messages: t.Messages, Tools: specs}
 		if err = a.checkLimit(); err != nil {
 			return
 		}
@@ -220,9 +240,33 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 		item := rand.Text()
 		t.Usage[item] = result.Usage
 		t.Context = result.Usage.Input + result.Usage.Output
-		t.Messages = append(t.Messages, result.Message)
-		if err = a.emit("item.completed", Object{"item_id": item, "item": result.Message, "usage": result.Usage}); err != nil {
+		// Never replay an empty assistant message or an orphaned thinking
+		// block as the end of an Anthropic turn.
+		truncated := result.StopReason == provider.MaxTokensReason && !hasCall(result.Message)
+		if truncated && strings.TrimSpace(result.Message.Plain()) == "" {
+			t.Messages = append(t.Messages, provider.Text("assistant", "[Output truncated at max_tokens.]"))
+		} else {
+			t.Messages = append(t.Messages, result.Message)
+		}
+		if err = a.emit("item.completed", Object{"item_id": item, "item": result.Message, "usage": result.Usage, "stop_reason": result.StopReason}); err != nil {
 			return
+		}
+		if truncated {
+			if *remaining == 0 {
+				if err = a.Save(); err != nil {
+					return
+				}
+				return "", ErrMaxTokensTruncated
+			}
+			*remaining--
+			if err = a.warn(Object{"code": "max_tokens_continuation", "attempt": maxContinuations - *remaining, "message": continuationPrompt}); err != nil {
+				return
+			}
+			t.Messages = append(t.Messages, provider.Text("user", continuationPrompt))
+			if err = a.Save(); err != nil {
+				return
+			}
+			continue
 		}
 		outputs := Message{Role: "user"}
 		for _, b := range result.Message.Content {
@@ -246,7 +290,7 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 			if err = a.emit("tool.result", Object{"call_id": b.ID, "tool": b.Name, "output": v, "failed": callerr != nil}); err != nil {
 				return
 			}
-			outputs.Content = append(outputs.Content, provider.Block{Type: "tool_result", ToolUseID: b.ID, Content: v})
+			outputs.Content = append(outputs.Content, provider.Block{Type: "tool_result", ToolUseID: b.ID, Content: v, IsError: callerr != nil})
 			if err = a.emit("item.completed", Object{"item_id": b.ID, "output": v, "failed": callerr != nil}); err != nil {
 				return
 			}

@@ -144,3 +144,41 @@ func TestOverlappingProtectedGrants(t *testing.T) {
 		}
 	}
 }
+func TestWriteFile(t *testing.T) {
+	x := newTools(t)
+	write := func(p string, content any) error {
+		_, e := x.Run(t.Context(), "write_file", Object{"path": p, "content": content})
+		return e
+	}
+	for _, p := range []string{"", ".git/config", ".codex-clone/events", "../escape"} {
+		if write(p, "x") == nil {
+			t.Error("unsafe path", p)
+		}
+	}
+	if write("a", nil) == nil {
+		t.Error("missing content")
+	}
+	for _, data := range []string{"exact\ntext", ""} {
+		if e := write("dir/a", data); e != nil {
+			t.Fatal(e)
+		}
+		b, e := os.ReadFile(filepath.Join(x.Root, "dir", "a"))
+		if e != nil || string(b) != data {
+			t.Fatal(string(b), e)
+		}
+	}
+	x.PlanOnly = true
+	if write("a", "x") == nil {
+		t.Error("plan mode")
+	}
+	x.PlanOnly = false
+	x.Mode = "read-only"
+	if write("a", "x") == nil {
+		t.Error("read-only")
+	}
+	for _, tool := range x.Specs() {
+		if tool.Name == "write_file" {
+			t.Error("offered write tool")
+		}
+	}
+}

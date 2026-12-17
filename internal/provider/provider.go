@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+const DefaultMaxTokens = 32768
+const MaxTokensReason = "max_tokens"
+
 type Object = map[string]any
 type Block struct {
 	Type      string `json:"type"`
@@ -27,6 +30,10 @@ type Block struct {
 	Input     Object `json:"input,omitempty"`
 	ToolUseID string `json:"tool_use_id,omitempty"`
 	Content   string `json:"content,omitempty"`
+	IsError   bool   `json:"is_error,omitempty"`
+	// InputError is local to dispatch. Never send partial arguments to a tool.
+	InputError string `json:"-"`
+	cache      bool
 }
 
 func (b Block) MarshalJSON() ([]byte, error) {
@@ -42,6 +49,9 @@ func (b Block) MarshalJSON() ([]byte, error) {
 	case "tool_result":
 		m["tool_use_id"] = b.ToolUseID
 		m["content"] = b.Content
+		if b.IsError {
+			m["is_error"] = true
+		}
 	case "tool_use":
 		m["id"] = b.ID
 		m["name"] = b.Name
@@ -51,6 +61,9 @@ func (b Block) MarshalJSON() ([]byte, error) {
 		m["input"] = b.Input
 	default:
 		return nil, fmt.Errorf("unsupported block %q", b.Type)
+	}
+	if b.cache && b.Type != "thinking" {
+		m["cache_control"] = ephemeral()
 	}
 	return json.Marshal(m)
 }
@@ -77,6 +90,7 @@ type Tool struct {
 	Schema      Object `json:"input_schema"`
 }
 type Request struct {
+	MaxTokens             int
 	Model, System, Effort string
 	Messages              []Message
 	Tools                 []Tool
@@ -86,10 +100,12 @@ type Usage struct {
 	Output int `json:"output_tokens"`
 }
 type Result struct {
-	Message Message
-	Usage   Usage
+	StopReason string
+	Message    Message
+	Usage      Usage
 }
 type Client struct {
+	MaxTokens              int
 	Provider, BaseURL, Key string
 	HTTP                   *http.Client
 	MaxBackoff             time.Duration
@@ -118,15 +134,54 @@ func args(m Object) string {
 	b, _ := json.Marshal(m)
 	return string(b)
 }
+func ephemeral() Object { return Object{"type": "ephemeral"} }
+
+// Breakpoints belong only to this request. Copy the moving tail before
+// annotating it, so a retry or a later turn cannot inherit an old marker.
+func anthropicPayload(p Object, r Request) {
+	if r.System != "" {
+		p["system"] = []Object{{"type": "text", "text": r.System, "cache_control": ephemeral()}}
+	}
+	if len(r.Tools) > 0 {
+		tools := make([]Object, len(r.Tools))
+		for i, t := range r.Tools {
+			tools[i] = Object{"name": t.Name, "description": t.Description, "input_schema": t.Schema}
+		}
+		tools[len(tools)-1]["cache_control"] = ephemeral()
+		p["tools"] = tools
+	}
+	messages := slices.Clone(r.Messages)
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "user" {
+			continue
+		}
+		blocks := messages[i].Content
+		for j := len(blocks) - 1; j >= 0; j-- {
+			if blocks[j].Type == "thinking" {
+				continue
+			}
+			messages[i].Content = slices.Clone(blocks)
+			messages[i].Content[j].cache = true
+			break
+		}
+		break
+	}
+	p["messages"] = messages
+}
+
 func Payload(kind string, r Request) Object {
 	p := Object{"model": r.Model, "stream": true}
+	limit := r.MaxTokens
+	if limit <= 0 {
+		limit = DefaultMaxTokens
+	}
+	if kind == "responses" {
+		p["max_output_tokens"] = limit
+	} else {
+		p["max_tokens"] = limit
+	}
 	if kind == "anthropic" {
-		p["system"] = r.System
-		p["messages"] = r.Messages
-		p["max_tokens"] = 8192
-		if len(r.Tools) > 0 {
-			p["tools"] = r.Tools
-		}
+		anthropicPayload(p, r)
 		return p
 	}
 	var tools []Object
@@ -194,20 +249,34 @@ func Payload(kind string, r Request) Object {
 	p["messages"] = input
 	return p
 }
+
+func (c Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{
+		Timeout:       10 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func (c Client) Do(ctx context.Context, r Request) (Result, error) {
 	var zero Result
 	if c.Provider != "responses" && c.Provider != "openai" && c.Provider != "anthropic" {
 		return zero, errors.New("unknown provider")
+	}
+	if r.MaxTokens == 0 {
+		r.MaxTokens = c.MaxTokens
+	}
+	if r.MaxTokens < 0 {
+		return zero, errors.New("max_tokens must be a positive integer")
 	}
 	payload := Payload(c.Provider, r)
 	data, e := json.Marshal(payload)
 	if e != nil {
 		return zero, e
 	}
-	h := c.HTTP
-	if h == nil {
-		h = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
+	h := c.httpClient()
 	capDelay := c.MaxBackoff
 	if capDelay <= 0 {
 		capDelay = time.Minute
@@ -264,13 +333,16 @@ func num(x any) int       { v, _ := x.(float64); return int(v) }
 
 type part struct {
 	Block
-	raw string
+	raw           strings.Builder
+	text, thought strings.Builder
+	closed        bool
 }
 type stream struct {
-	parts map[int]*part
-	usage Usage
-	delta func(string, string)
-	done  bool
+	stopReason string
+	parts      map[int]*part
+	usage      Usage
+	delta      func(string, string)
+	done       bool
 }
 
 func (s *stream) at(i int) *part {
@@ -283,9 +355,17 @@ func (s *stream) add(i int, kind, v string) {
 	b := s.at(i)
 	b.Type = kind
 	if kind == "text" {
-		b.Text += v
+		if b.text.Len() == 0 {
+			b.text.WriteString(b.Text)
+		}
+		b.text.WriteString(v)
+		b.Text = b.text.String()
 	} else {
-		b.Thinking += v
+		if b.thought.Len() == 0 {
+			b.thought.WriteString(b.Thinking)
+		}
+		b.thought.WriteString(v)
+		b.Thinking = b.thought.String()
 	}
 	if s.delta != nil && v != "" {
 		s.delta(kind, v)
@@ -307,7 +387,8 @@ func (s *stream) item(i int, m Object) {
 			b.ID = str(m["id"])
 		}
 		if a := str(m["arguments"]); a != "" {
-			b.raw = a
+			b.raw.Reset()
+			b.raw.WriteString(a)
 		}
 	case "message", "reasoning":
 		if b := s.parts[i]; b != nil && (b.Text != "" || b.Thinking != "") {
@@ -323,11 +404,31 @@ func (s *stream) item(i int, m Object) {
 		}
 	}
 }
+func (s *stream) stop(reason string) {
+	switch reason {
+	case "":
+		return
+	case "length", "max_output_tokens", MaxTokensReason:
+		s.stopReason = MaxTokensReason
+	default:
+		if s.stopReason != MaxTokensReason {
+			s.stopReason = reason
+		}
+	}
+}
 func (s *stream) event(kind string, m Object, full bool) error {
 	typ := str(m["type"])
 	i := num(m["index"])
 	s.usageOf(m["usage"])
-	if m["error"] != nil || typ == "error" || typ == "response.failed" || typ == "response.incomplete" || m["status"] == "failed" || m["status"] == "incomplete" {
+	s.stop(str(m["stop_reason"]))
+	if kind == "responses" && typ == "response.incomplete" {
+		s.done = true
+		return s.event(kind, object(m["response"]), true)
+	}
+	if kind == "responses" && m["status"] == "incomplete" {
+		s.stop(str(object(m["incomplete_details"])["reason"]))
+	}
+	if m["error"] != nil || typ == "error" || typ == "response.failed" || m["status"] == "failed" || m["status"] == "incomplete" && s.stopReason != MaxTokensReason {
 		return fmt.Errorf("provider failed: %s", args(m))
 	}
 	switch kind {
@@ -341,10 +442,11 @@ func (s *stream) event(kind string, m Object, full bool) error {
 		case "response.output_item.added", "response.output_item.done":
 			s.item(i, object(m["item"]))
 		case "response.function_call_arguments.delta":
-			s.at(i).raw += str(m["delta"])
+			s.at(i).raw.WriteString(str(m["delta"]))
 		case "response.function_call_arguments.done":
 			if v := str(m["arguments"]); v != "" {
-				s.at(i).raw = v
+				s.at(i).raw.Reset()
+				s.at(i).raw.WriteString(v)
 			}
 		case "response.completed":
 			s.done = true
@@ -385,23 +487,28 @@ func (s *stream) event(kind string, m Object, full bool) error {
 				b.ID += str(call["id"])
 				f := object(call["function"])
 				b.Name += str(f["name"])
-				b.raw += str(f["arguments"])
+				b.raw.WriteString(str(f["arguments"]))
 			}
 			if ch["finish_reason"] != nil {
+				s.stop(str(ch["finish_reason"]))
 				s.done = true
 			}
 		}
 	case "anthropic":
 		switch typ {
+		case "message_delta":
+			s.stop(str(object(m["delta"])["stop_reason"]))
 		case "message_start":
 			s.usageOf(object(m["message"])["usage"])
+		case "content_block_stop":
+			s.at(i).closed = true
 		case "content_block_start":
 			return s.anthropic(i, m["content_block"])
 		case "content_block_delta":
 			d := object(m["delta"])
 			switch d["type"] {
 			case "input_json_delta":
-				s.at(i).raw += str(d["partial_json"])
+				s.at(i).raw.WriteString(str(d["partial_json"]))
 			case "text_delta":
 				s.add(i, "text", str(d["text"]))
 			case "thinking_delta":
@@ -424,7 +531,28 @@ func (s *stream) event(kind string, m Object, full bool) error {
 	return nil
 }
 func (s *stream) anthropic(i int, v any) error {
-	b, _ := json.Marshal(v)
+	// Some compatible gateways wrap tool input in a JSON string even
+	// in non-streaming replies. Parse it only after the stop reason arrives.
+	if m := object(v); m["type"] == "tool_use" {
+		p := s.at(i)
+		p.Type = "tool_use"
+		p.ID = str(m["id"])
+		p.Name = str(m["name"])
+		switch arg := m["input"].(type) {
+		case Object:
+			p.Input = arg
+		case string:
+			p.raw.WriteString(arg)
+		case nil:
+		default:
+			p.InputError = "Invalid tool input. Retry with a JSON object."
+		}
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
 	return json.Unmarshal(b, &s.at(i).Block)
 }
 func decode(kind string, r io.Reader, delta func(string, string)) (Result, error) {
@@ -507,27 +635,40 @@ func decode(kind string, r io.Reader, delta func(string, string)) (Result, error
 		if e := flush(); e != nil {
 			return out, e
 		}
-		if !s.done {
+		if !s.done && s.stopReason != MaxTokensReason {
 			return out, io.ErrUnexpectedEOF
 		}
 	}
+	out.StopReason = s.stopReason
 	for _, i := range slices.Sorted(maps.Keys(s.parts)) {
 		p := s.parts[i]
 		if p.Type == "tool_use" {
 			if p.Name == "" || p.ID == "" {
+				if s.stopReason == MaxTokensReason {
+					continue
+				}
 				return out, errors.New("incomplete tool call")
 			}
-			if p.raw != "" {
-				if e := json.Unmarshal([]byte(p.raw), &p.Input); e != nil {
-					return out, e
+			if p.raw.Len() > 0 {
+				var input Object
+				if err := json.Unmarshal([]byte(p.raw.String()), &input); err != nil || input == nil {
+					p.InputError = "Invalid tool arguments. Retry with a complete JSON object."
+				} else {
+					p.Input = input
 				}
+			}
+			if s.stopReason == MaxTokensReason && (p.InputError != "" || !p.closed && p.raw.Len() == 0 && len(p.Input) == 0) {
+				p.InputError = "Tool arguments were truncated by max_tokens. Retry with complete JSON and split writes into batches of 1-2 files."
+			}
+			if p.InputError != "" {
+				p.Input = Object{}
 			}
 		}
 		if p.Type != "" {
 			out.Message.Content = append(out.Message.Content, p.Block)
 		}
 	}
-	if len(out.Message.Content) == 0 {
+	if len(out.Message.Content) == 0 && out.StopReason != MaxTokensReason {
 		return out, errors.New("empty provider response")
 	}
 	out.Usage = s.usage

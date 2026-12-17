@@ -13,6 +13,7 @@ import (
 	"slim/internal/provider"
 	"slim/internal/security"
 	"slim/internal/tools"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +87,14 @@ func (c Config) Save(root string) error {
 	return tools.Atomic(p, []byte(tools.JSON(c)))
 }
 func (c Config) Decision(name string) (string, error) {
-	group := func(r map[string][]string) []string { return append(append([]string{}, r["*"]...), r[name]...) }
+	group := func(r map[string][]string) []string {
+		decisions := append([]string{}, r["*"]...)
+		// Existing restrictions on file edits also cover complete-file writes.
+		if name == "write_file" {
+			decisions = append(decisions, r["apply_patch"]...)
+		}
+		return append(decisions, r[name]...)
+	}
 	return security.Merge(group(c.Rules), group(c.Managed))
 }
 func post(ctx context.Context, url, session string, data Object) ([]byte, string, error) {
@@ -205,7 +213,7 @@ func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 	var all []provider.Tool
 	for server, url := range a.Config.Servers {
 		r := remote{url: url}
-		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.1"}}); e != nil {
+		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.2"}}); e != nil {
 			return nil, e
 		}
 		if _, e := r.rpc(ctx, "notifications/initialized", Object{}); e != nil {
@@ -232,5 +240,7 @@ func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 			all = append(all, provider.Tool{Name: name, Description: tool.Description, Schema: tool.InputSchema})
 		}
 	}
+	// Keep the tools prefix stable even when server iteration order changes.
+	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
 	return all, nil
 }
