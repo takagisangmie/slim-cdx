@@ -2,14 +2,14 @@
 
 [英文版](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.178.0-slim.1`）** 是用 Go 标准库实现的单文件编码助手，对齐上游 `0.178.0`。它可以通过密钥直接连接模型服务，支持 Windows、macOS 与 Linux。
+**`slim-cdx`（`0.178.0-slim.1`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
 
 Windows 版为 **11.20 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.56–7.22 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
 
 > 同系列的三个项目
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.1`，87–121 MiB —— Node 24 SEA · 技能、后台子代理、钩子和独立工作区）
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.1`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 代理协作、步骤管理与 ACP）
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.1`，6.6–11.2 MiB —— 三种模型协议和多文件补丁）
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.2`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.2`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.1`，6.6–11.2 MiB —— 零遥测 · 三种模型协议和多文件补丁）
 
 ---
 
