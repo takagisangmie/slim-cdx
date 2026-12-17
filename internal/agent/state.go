@@ -18,7 +18,18 @@ import (
 
 type Object = provider.Object
 type Message = provider.Message
+type Settings struct {
+	Model    string   `json:"model"`
+	Provider string   `json:"provider"`
+	Effort   string   `json:"effort"`
+	Sandbox  string   `json:"sandbox"`
+	Approval string   `json:"approval"`
+	AddDirs  []string `json:"add_dirs"`
+}
 type Thread struct {
+	Settings
+	Goal       Goal                      `json:"goal"`
+	Persistent bool                      `json:"persistent"`
 	ID         string                    `json:"id"`
 	Parent     string                    `json:"parent,omitempty"`
 	Updated    time.Time                 `json:"updated"`

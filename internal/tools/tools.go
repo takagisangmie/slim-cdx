@@ -84,7 +84,15 @@ func (t *Tools) Resolve(p string) (string, error) {
 		return path, nil
 	}
 	if filepath.IsAbs(p) {
+		// An extra root is a grant outside the workspace. It must never undo
+		// a denial within it, or hide a protected ancestor of another grant.
+		if rel, err := filepath.Rel(t.Root, p); err == nil && filepath.IsLocal(rel) {
+			return "", e
+		}
 		for _, dir := range t.Extra {
+			if security.ProtectedRoot(dir) {
+				continue
+			}
 			if q, err := security.Safe(dir, p, false); err == nil {
 				return q, nil
 			}

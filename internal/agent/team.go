@@ -22,6 +22,7 @@ type member struct {
 	cancel                                 context.CancelFunc
 }
 type Team struct {
+	events sync.Mutex
 	sync.Mutex
 	ctx     context.Context
 	stop    context.CancelFunc
@@ -158,13 +159,25 @@ func (a *Agent) spawn(in Object) (string, error) {
 	}
 	c, stop := context.WithCancel(parent)
 	m := &member{ID: id, Parent: a.ID, Role: role, Root: root, Status: "running", inbox: make(chan string, 16), cancel: stop}
-	child := &Agent{life: c, ID: id, Thread: NewThread(), Config: a.Config, Client: a.Client, Model: a.Model, Effort: a.Effort, Tools: &tools.Tools{Root: root, Mode: mode, PlanOnly: a.Tools.PlanOnly}, Team: g, Ephemeral: a.Ephemeral, Extra: roles[role], depth: a.depth + 1}
+	child := &Agent{costs: a.budget(), Approval: "never", Events: a.Events, Warning: a.Warning, life: c, ID: id, Thread: NewThread(), Config: a.Config, Client: a.Client, Model: a.Model, Effort: a.Effort, Tools: &tools.Tools{Root: root, Mode: mode, PlanOnly: a.Tools.PlanOnly}, Team: g, Ephemeral: a.Ephemeral, Extra: roles[role], depth: a.depth + 1}
 	if fork == "all" {
 		child.Thread = a.Thread.Fork()
+		child.Thread.Goal = Goal{}
+		child.Thread.Persistent = false
 		n := len(child.Thread.Messages)
 		if n > 0 && child.Thread.Messages[n-1].Role == "assistant" && hasCall(child.Thread.Messages[n-1]) {
 			child.Thread.Messages = child.Thread.Messages[:n-1]
 		}
+	}
+	// The parent may move to another turn before the child finishes.
+	// Capture immutable event metadata rather than reading its live fields.
+	reporter := &Agent{Thread: &Thread{ID: a.Thread.ID}, Tools: &tools.Tools{Root: a.Tools.Root}, Team: g, Ephemeral: a.Ephemeral, Events: a.Events, turn: a.turn, depth: a.depth}
+	lifecycle := func(kind, status string) error {
+		return reporter.emit(kind, Object{"agent_id": id, "parent_id": a.ID, "child_thread_id": child.Thread.ID, "role": role, "status": status})
+	}
+	if err := lifecycle("subagent.started", "running"); err != nil {
+		stop()
+		return "", err
 	}
 	g.members[id] = m
 	g.signal()
@@ -177,6 +190,7 @@ func (a *Agent) spawn(in Object) (string, error) {
 			g.Lock()
 			if c.Err() != nil {
 				m.Status = "closed"
+				lifecycle("subagent.completed", m.Status)
 				g.signal()
 				g.Unlock()
 				return
@@ -188,6 +202,10 @@ func (a *Agent) spawn(in Object) (string, error) {
 				m.Status = "completed"
 				m.Output = result
 			}
+			if err := lifecycle("subagent.completed", m.Status); err != nil {
+				m.Status = "failed"
+				m.Output = security.Redact(err.Error())
+			}
 			if len(m.inbox) > 0 {
 				m.Status = "running"
 			}
@@ -197,6 +215,14 @@ func (a *Agent) spawn(in Object) (string, error) {
 			case <-c.Done():
 				return
 			case message = <-m.inbox:
+				if err := lifecycle("subagent.started", "running"); err != nil {
+					g.Lock()
+					m.Status = "failed"
+					m.Output = security.Redact(err.Error())
+					g.signal()
+					g.Unlock()
+					return
+				}
 			}
 		}
 	}()

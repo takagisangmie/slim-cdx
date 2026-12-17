@@ -16,13 +16,16 @@ import (
 	"slim/internal/security"
 	"slim/internal/tools"
 	"slim/prompts"
+	"strconv"
 	"strings"
 )
 
-const version = "0.177.4-slim.2"
+const version = "0.178.0-slim.1"
 const help = "slim-cdx " + version + `
   exec|review [flags] [prompt]    prompt also accepted via stdin or -p
-  resume (--last|THREAD_ID) [prompt]    fork [THREAD_ID]    threads list
+  [exec] resume|fork [--last|THREAD_ID] [prompt]    threads list
+  --goal OBJECTIVE --max-turns N --effort LEVEL
+  REPL: /goal OBJECTIVE|status|clear    /persistent    /status
   auth login|status|logout [--global]   skills    doctor
   mcp add NAME URL | mcp list | mcp remove NAME
   --provider responses|openai|anthropic --base-url URL --api-key KEY --model MODEL
@@ -32,6 +35,8 @@ const help = "slim-cdx " + version + `
 No arguments starts the interactive terminal. /exit quits.`
 
 type options struct {
+	explicit                                             map[string]bool
+	goal, turns                                          string
 	auth                                                 security.Auth
 	root, mode, approval, output, schema, prompt, effort string
 	global, ephemeral, events, last, bypass              bool
@@ -39,8 +44,8 @@ type options struct {
 }
 
 func parse(args []string) (options, error) {
-	v := options{root: ".", mode: "workspace-write", approval: "on-request"}
-	flags := map[string]*string{"--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
+	v := options{explicit: map[string]bool{}, root: ".", mode: "workspace-write", approval: "on-request"}
+	flags := map[string]*string{"--goal": &v.goal, "--max-turns": &v.turns, "--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
 	for i := 0; i < len(args); i++ {
 		k, s, has := strings.Cut(args[i], "=")
 		if k == "--" {
@@ -48,6 +53,7 @@ func parse(args []string) (options, error) {
 			break
 		}
 		if dest := flags[k]; dest != nil || k == "--add-dir" {
+			v.explicit[k] = true
 			if !has {
 				i++
 				if i == len(args) {
@@ -90,16 +96,42 @@ func parse(args []string) (options, error) {
 		}
 	}
 	if v.bypass {
+		v.explicit["--sandbox"] = true
+		v.explicit["--ask-for-approval"] = true
 		v.mode = "danger-full-access"
 		v.approval = "never"
 	}
+	return v, v.validate()
+}
+func (v options) validate() error {
 	if v.mode != "danger-full-access" && v.mode != "read-only" && v.mode != "workspace-write" {
-		return v, errors.New("invalid sandbox")
+		return errors.New("invalid sandbox")
 	}
 	if v.approval != "on-request" && v.approval != "never" {
-		return v, errors.New("invalid approval policy")
+		return errors.New("invalid approval policy")
 	}
-	return v, nil
+	return nil
+}
+func (v *options) restore(saved agent.Settings) error {
+	if !v.explicit["--model"] && saved.Model != "" {
+		v.auth.Model = saved.Model
+	}
+	if !v.explicit["--provider"] && saved.Provider != "" {
+		v.auth.Provider = saved.Provider
+	}
+	if !v.explicit["--effort"] {
+		v.effort = saved.Effort
+	}
+	if !v.explicit["--sandbox"] && saved.Sandbox != "" {
+		v.mode = saved.Sandbox
+	}
+	if !v.explicit["--ask-for-approval"] && saved.Approval != "" {
+		v.approval = saved.Approval
+	}
+	if !v.explicit["--add-dir"] {
+		v.extra = saved.AddDirs
+	}
+	return v.validate()
 }
 func directory(s string) (string, error) {
 	p, e := filepath.Abs(s)
@@ -150,12 +182,36 @@ func run(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	nested := cmd == "exec" && len(rest) > 0 && (rest[0] == "resume" || rest[0] == "fork")
+	if nested {
+		cmd, rest = rest[0], rest[1:]
+	}
+	thread := agent.NewThread()
+	if cmd == "resume" || cmd == "fork" {
+		id := ""
+		if !v.last && len(rest) > 0 {
+			id, rest = rest[0], rest[1:]
+		}
+		thread, e = agent.Load(root, id)
+		if e != nil {
+			return e
+		}
+		if e = v.restore(thread.Settings); e != nil {
+			return e
+		}
+		if cmd == "fork" {
+			thread = thread.Fork()
+		}
+	}
 	t := &tools.Tools{Root: root, Mode: v.mode}
 	defer t.Sessions.Close()
 	for _, extra := range v.extra {
 		p, e := directory(extra)
 		if e != nil {
 			return e
+		}
+		if security.ProtectedRoot(p) {
+			return fmt.Errorf("protected additional directory %s", p)
 		}
 		t.Extra = append(t.Extra, p)
 	}
@@ -223,7 +279,18 @@ func run(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	a := &agent.Agent{Tools: t, Config: cfg, Team: agent.NewTeam(ctx), Thread: agent.NewThread(), Ephemeral: v.ephemeral, Model: auth.Model, Effort: v.effort, Warning: os.Stderr, Client: provider.Client{Provider: auth.Provider, BaseURL: auth.Base, Key: auth.Key}}
+	runtimeConfig := cfg
+	if e = runtimeConfig.ApplyEnvironment(); e != nil {
+		return e
+	}
+	if v.explicit["--max-turns"] {
+		n, err := strconv.Atoi(v.turns)
+		if err != nil || n < 1 {
+			return errors.New("--max-turns must be positive")
+		}
+		runtimeConfig.MaxGoalTurns = n
+	}
+	a := &agent.Agent{Tools: t, Approval: v.approval, Config: runtimeConfig, Team: agent.NewTeam(ctx), Thread: thread, Ephemeral: v.ephemeral, Model: auth.Model, Effort: v.effort, Warning: os.Stderr, Client: provider.Client{Provider: auth.Provider, BaseURL: auth.Base, Key: auth.Key}}
 	defer a.Team.Close()
 	if v.events {
 		a.Events = os.Stdout
@@ -262,24 +329,17 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "resume", "fork":
-		id := ""
-		if !v.last && len(rest) > 0 {
-			id, rest = rest[0], rest[1:]
-		}
-		a.Thread, e = agent.Load(root, id)
-		if e != nil {
-			return e
-		}
-		if cmd == "fork" {
-			a.Thread = a.Thread.Fork()
-			if e = a.Save(); e != nil {
-				return e
+		if !nested && len(rest) == 0 && v.prompt == "" && v.goal == "" {
+			if cmd == "fork" {
+				if e = a.Save(); e != nil {
+					return e
+				}
+				printJSON(agent.Object{"id": thread.ID, "parent": thread.Parent})
+				return nil
 			}
-			printJSON(agent.Object{"id": a.Thread.ID, "parent": a.Thread.Parent})
-			return nil
-		}
-		if len(rest) == 0 && v.prompt == "" {
 			cmd = "repl"
+		} else {
+			cmd = "exec"
 		}
 	case "review":
 		a.Extra = prompts.Review
@@ -287,6 +347,14 @@ func run(ctx context.Context, args []string) error {
 	case "exec", "repl":
 	default:
 		return errors.New("unknown command, see --help")
+	}
+	if v.explicit["--goal"] {
+		if e = thread.SetGoal(v.goal); e != nil {
+			return e
+		}
+		if e = a.Save(); e != nil {
+			return e
+		}
 	}
 	stat, _ := os.Stdin.Stat()
 	if cmd == "repl" || stat != nil && stat.Mode()&os.ModeCharDevice != 0 {
@@ -299,12 +367,21 @@ func run(ctx context.Context, args []string) error {
 		return repl(ctx, a, auth, paths[0], ask)
 	}
 	prompt := strings.TrimSpace(strings.Join(append([]string{v.prompt}, rest...), " "))
-	if prompt == "-" || prompt == "" && cmd != "review" {
-		b, e := io.ReadAll(input)
-		if e != nil {
-			return e
+	piped := stat != nil && stat.Mode()&os.ModeCharDevice == 0
+	if prompt == "-" || (piped && (nested || prompt == "" && cmd != "review")) {
+		b, err := io.ReadAll(input)
+		if err != nil {
+			return err
 		}
-		prompt = strings.TrimSpace(string(b))
+		content := strings.TrimSpace(string(b))
+		if prompt == "" || prompt == "-" {
+			prompt = content
+		} else if content != "" {
+			prompt += "\n\n<stdin>" + content + "</stdin>"
+		}
+	}
+	if cmd == "exec" && prompt == "" && thread.Goal.Status == "active" {
+		prompt = thread.Goal.Objective
 	}
 	if cmd == "review" {
 		prompt += "\nReview this workspace:\n" + agent.Review(ctx, t)
@@ -339,7 +416,7 @@ func run(ctx context.Context, args []string) error {
 			return validate(schema, data, "$")
 		}
 	}
-	answer, e := a.Turn(ctx, prompt)
+	answer, e := a.Run(ctx, prompt, cmd == "exec")
 	if e != nil {
 		return e
 	}
@@ -376,16 +453,49 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 		case "/config":
 			printJSON(a.Config)
 		case "/status":
+			spending, err := a.Spending()
+			if err != nil {
+				return err
+			}
 			auth.Model = a.Model
-			printJSON(agent.Object{"auth": auth.Status(), "thread": a.Thread.ID, "sandbox": a.Tools.Mode, "plan": a.Tools.PlanOnly})
+			printJSON(agent.Object{"auth": auth.Status(), "thread": a.Thread.ID, "sandbox": a.Tools.Mode, "plan": a.Tools.PlanOnly, "approval": a.Approval, "add_dirs": a.Tools.Extra, "effort": a.Effort, "goal": a.Thread.Goal, "persistent": a.Thread.Persistent, "spending": spending})
+		case "/goal":
+			switch value {
+			case "", "status":
+			case "clear":
+				a.Thread.Goal = agent.Goal{}
+			default:
+				if err := a.Thread.SetGoal(value); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					continue
+				}
+			}
+			if value != "" && value != "status" {
+				if e = a.Save(); e != nil {
+					return e
+				}
+			}
+			printJSON(a.Thread.Goal)
+		case "/persistent":
+			a.Thread.Persistent = !a.Thread.Persistent
+			if e = a.Save(); e != nil {
+				return e
+			}
+			printJSON(agent.Object{"persistent": a.Thread.Persistent})
 		case "/model":
 			if value != "" {
 				a.Model = value
+				if e = a.Save(); e != nil {
+					return e
+				}
 			}
 			fmt.Println(security.Redact(a.Model))
 		case "/effort":
 			if value != "" {
 				a.Effort = value
+				if e = a.Save(); e != nil {
+					return e
+				}
 			}
 			fmt.Println(security.Redact(a.Effort))
 		case "/plan":
@@ -418,7 +528,7 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 				return e
 			}
 		default:
-			answer, e := a.Turn(ctx, line)
+			answer, e := a.Run(ctx, line, a.Thread.Persistent)
 			if e != nil {
 				fmt.Fprintln(os.Stderr, security.Redact(e.Error()))
 			} else if a.Events == nil {

@@ -197,3 +197,15 @@ func Safe(root, path string, internal bool) (string, error) {
 	}
 	return cur, nil
 }
+
+// ProtectedRoot checks the entire grant, including components Safe would
+// otherwise strip from an absolute path before checking the relative tail.
+func ProtectedRoot(dir string) bool {
+	for _, part := range strings.Split(filepath.Clean(dir), string(filepath.Separator)) {
+		switch strings.ToLower(strings.TrimRight(part, ". ")) {
+		case ".git", ".codex-clone", ".ssh", ".gnupg", ".aws":
+			return true
+		}
+	}
+	return false
+}

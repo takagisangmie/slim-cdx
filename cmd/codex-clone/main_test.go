@@ -56,7 +56,7 @@ func standalone(t *testing.T) (string, string, func(string, ...string) string) {
 		}
 	}
 	bin, _ = filepath.Abs(bin)
-	for _, k := range strings.Fields("CODEX_PROVIDER OPENAI_API_KEY OPENAI_BASE_URL OPENAI_MODEL ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_MODEL DEEPSEEK_API_KEY CODEX_DISABLE_EMBEDDED_RG") {
+	for _, k := range strings.Fields("CODEX_PROVIDER OPENAI_API_KEY OPENAI_BASE_URL OPENAI_MODEL ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_MODEL DEEPSEEK_API_KEY CODEX_DISABLE_EMBEDDED_RG CODEX_SPENDING_LIMIT_USD") {
 		t.Setenv(k, "")
 	}
 	t.Setenv("CODEX_SKILLS_DIR", filepath.Join(root, "skills"))

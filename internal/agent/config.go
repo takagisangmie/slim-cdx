@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slim/internal/provider"
 	"slim/internal/security"
 	"slim/internal/tools"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,12 +23,17 @@ type Hook struct {
 	URL     string `json:"url,omitempty"`
 }
 type Config struct {
-	Window   int                 `json:"context_window,omitempty"`
-	DocLimit int                 `json:"project_doc_max_bytes,omitempty"`
-	Hooks    map[string][]Hook   `json:"hooks,omitempty"`
-	Servers  map[string]string   `json:"mcp,omitempty"`
-	Rules    map[string][]string `json:"rules,omitempty"`
-	Managed  map[string][]string `json:"managed_rules,omitempty"`
+	MaxGoalTurns int                 `json:"max_goal_turns,omitempty"`
+	MonthlyLimit float64             `json:"monthly_spending_limit_usd,omitempty"`
+	SessionLimit float64             `json:"session_spending_limit_usd,omitempty"`
+	InputPrice   float64             `json:"input_usd_per_million,omitempty"`
+	OutputPrice  float64             `json:"output_usd_per_million,omitempty"`
+	Window       int                 `json:"context_window,omitempty"`
+	DocLimit     int                 `json:"project_doc_max_bytes,omitempty"`
+	Hooks        map[string][]Hook   `json:"hooks,omitempty"`
+	Servers      map[string]string   `json:"mcp,omitempty"`
+	Rules        map[string][]string `json:"rules,omitempty"`
+	Managed      map[string][]string `json:"managed_rules,omitempty"`
 }
 
 func ReadConfig(root string) (Config, error) {
@@ -44,6 +51,9 @@ func ReadConfig(root string) (Config, error) {
 	if e != nil {
 		return c, e
 	}
+	if c.MonthlyLimit < 0 || c.SessionLimit < 0 || c.InputPrice < 0 || c.OutputPrice < 0 || c.MaxGoalTurns < 0 {
+		return c, fmt.Errorf("limits and prices must be non-negative")
+	}
 	if c.Servers == nil {
 		c.Servers = map[string]string{}
 	}
@@ -55,6 +65,18 @@ func ReadConfig(root string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// Apply process overrides only to the running agent, never to a config rewrite.
+func (c *Config) ApplyEnvironment() error {
+	if raw := os.Getenv("CODEX_SPENDING_LIMIT_USD"); raw != "" {
+		v, e := strconv.ParseFloat(raw, 64)
+		if e != nil || v < 0 || math.IsInf(v, 0) || math.IsNaN(v) {
+			return fmt.Errorf("invalid CODEX_SPENDING_LIMIT_USD")
+		}
+		c.MonthlyLimit = v
+	}
+	return nil
 }
 func (c Config) Save(root string) error {
 	p, e := security.Safe(root, filepath.Join(".codex-clone", "config.json"), true)
@@ -102,6 +124,13 @@ func post(ctx context.Context, url, session string, data Object) ([]byte, string
 }
 func (a *Agent) hook(ctx context.Context, event string, payload Object) error {
 	for _, h := range a.Config.Hooks[event] {
+		kind := "http"
+		if h.Command != "" {
+			kind = "command"
+		}
+		if e := a.emit("hook.triggered", Object{"event": event, "kind": kind}); e != nil {
+			return e
+		}
 		data := Object{"event": event, "thread_id": a.Thread.ID, "payload": payload}
 		var out []byte
 		if h.Command != "" {
@@ -176,7 +205,7 @@ func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 	var all []provider.Tool
 	for server, url := range a.Config.Servers {
 		r := remote{url: url}
-		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.177.4-slim.2"}}); e != nil {
+		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.1"}}); e != nil {
 			return nil, e
 		}
 		if _, e := r.rpc(ctx, "notifications/initialized", Object{}); e != nil {

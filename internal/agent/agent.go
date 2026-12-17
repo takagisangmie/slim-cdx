@@ -18,6 +18,9 @@ import (
 )
 
 type Agent struct {
+	Approval                 string
+	continueGoal             bool
+	costs                    *budget
 	life                     context.Context
 	Validate                 func(string) error
 	ID, Model, Effort, Extra string
@@ -36,15 +39,22 @@ type Agent struct {
 
 func (a *Agent) approve(q string) bool { return a.Tools.Approve != nil && a.Tools.Approve(q) }
 func (a *Agent) emit(kind string, data Object) error {
+	if a.Team != nil {
+		a.Team.events.Lock()
+		defer a.Team.events.Unlock()
+	}
 	if data == nil {
 		data = Object{}
 	}
 	data["type"] = kind
+	if a.ID != "" {
+		data["agent_id"] = a.ID
+	}
 	data["thread_id"] = a.Thread.ID
 	data["turn_id"] = a.turn
 	data["timestamp"] = time.Now().UTC()
 	line := security.Redact(tools.JSON(data)) + "\n"
-	if a.Events != nil {
+	if a.Events != nil && (a.depth == 0 || kind == "warning" || kind == "hook.triggered" || kind == "tool.call" || kind == "tool.result" || strings.HasPrefix(kind, "subagent.")) {
 		if _, e := io.WriteString(a.Events, line); e != nil {
 			return e
 		}
@@ -71,6 +81,7 @@ func (a *Agent) Save() error {
 	if a.Ephemeral {
 		return nil
 	}
+	a.Thread.Settings = Settings{Provider: a.Client.Provider, Model: a.Model, Effort: a.Effort, Sandbox: a.Tools.Mode, Approval: a.Approval, AddDirs: append([]string{}, a.Tools.Extra...)}
 	return a.Thread.Save(a.Tools.Root)
 }
 func (a *Agent) Compact() error {
@@ -89,11 +100,11 @@ func (a *Agent) system() string {
 		}
 		a.emit("warning", Object{"message": "Project instructions truncated"})
 	}
-	base := prompts.Base + "\n" + a.Extra + "\nWorkspace " + a.Tools.Root + " (" + a.Tools.Mode + ")\n" + docs + "\nSkills available by name via load_skill:\n" + tools.JSON(Skills(root))
+	base := prompts.Base + "\n" + a.Extra + "\nWorkspace " + a.Tools.Root + " (" + a.Tools.Mode + ")\nAdditional directories: " + tools.JSON(a.Tools.Extra) + "\nSkills available by name via load_skill:\n" + tools.JSON(Skills(root)) + a.Thread.goalInstructions()
 	if a.Tools.PlanOnly {
 		base += "\nPlan mode. Investigate without edits and propose a plan in your answer."
 	}
-	return base
+	return base + "\nHandoff notes:\n" + a.Thread.Checkpoint + "\n" + docs
 }
 func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 	decision, e := a.Config.Decision(b.Name)
@@ -141,6 +152,7 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 	return result, e
 }
 func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err error) {
+	a.continueGoal = false
 	a.turn = rand.Text()
 	if a.ID == "" {
 		a.ID = "root"
@@ -172,12 +184,13 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 	t := a.Thread
 	auto, full := Windows(a.Config.Window)
 	estimate := func() int {
-		return max(t.Context, (len(tools.JSON(t.Messages))+len(system)+len(t.Checkpoint)+len(tools.JSON(specs)))/4)
+		return max(t.Context, (len(tools.JSON(t.Messages))+len(system)+len(tools.JSON(specs)))/4)
 	}
 	if estimate()+len(prompt)/4 >= auto && len(t.Messages) > 0 {
 		if err = a.Compact(); err != nil {
 			return
 		}
+		system = a.system()
 	}
 	t.Messages = append(t.Messages, provider.Text("user", prompt))
 	for step := 0; step < 64; step++ {
@@ -188,14 +201,21 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 			if err = a.Compact(); err != nil {
 				return
 			}
+			system = a.system()
 		}
 		if estimate() >= full {
 			return "", fmt.Errorf("effective context window exhausted (%d)", full)
 		}
-		req := provider.Request{System: system + "\nHandoff notes:\n" + t.Checkpoint, Model: a.Model, Effort: a.Effort, Messages: t.Messages, Tools: specs}
+		req := provider.Request{System: system, Model: a.Model, Effort: a.Effort, Messages: t.Messages, Tools: specs}
+		if err = a.checkLimit(); err != nil {
+			return
+		}
 		result, e := a.Client.Do(ctx, req)
 		if e != nil {
 			return "", e
+		}
+		if err = a.recordCost(req, result); err != nil {
+			return
 		}
 		item := rand.Text()
 		t.Usage[item] = result.Usage
@@ -212,6 +232,9 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 			if err = a.emit("item.started", Object{"item_id": b.ID, "tool": b.Name, "input": b.Input}); err != nil {
 				return
 			}
+			if err = a.emit("tool.call", Object{"call_id": b.ID, "tool": b.Name, "input": b.Input}); err != nil {
+				return
+			}
 			v, callerr := a.call(ctx, b)
 			if callerr != nil {
 				v = "Tool error: " + callerr.Error()
@@ -220,6 +243,9 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 			if len(v) > 120000 {
 				v = clip(v, 120000) + "\n[truncated, narrow the request]"
 			}
+			if err = a.emit("tool.result", Object{"call_id": b.ID, "tool": b.Name, "output": v, "failed": callerr != nil}); err != nil {
+				return
+			}
 			outputs.Content = append(outputs.Content, provider.Block{Type: "tool_result", ToolUseID: b.ID, Content: v})
 			if err = a.emit("item.completed", Object{"item_id": b.ID, "output": v, "failed": callerr != nil}); err != nil {
 				return
@@ -227,7 +253,12 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 		}
 		if len(outputs.Content) == 0 {
 			answer = security.Redact(result.Message.Plain())
-			if a.Validate != nil {
+			signal := ""
+			if t.Goal.Status == "active" {
+				signal, answer = goalSignal(answer)
+			}
+			a.continueGoal = signal == "continue"
+			if a.Validate != nil && !a.continueGoal {
 				if err = a.Validate(answer); err != nil {
 					return
 				}
@@ -235,10 +266,13 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (answer string, err err
 			if err = a.hook(ctx, "Stop", Object{"answer": answer}); err != nil {
 				return
 			}
+			if signal == "completed" {
+				t.Goal.Status = "completed"
+			}
 			if err = a.Save(); err != nil {
 				return
 			}
-			err = a.emit("turn.completed", Object{"answer": answer, "usage": t.Total()})
+			err = a.emit("turn.completed", Object{"answer": answer, "usage": t.Total(), "goal": t.Goal, "needs_continuation": a.continueGoal})
 			return
 		}
 		t.Messages = append(t.Messages, outputs)

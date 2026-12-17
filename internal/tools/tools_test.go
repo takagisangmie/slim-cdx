@@ -121,3 +121,26 @@ func TestPlanInput(t *testing.T) {
 		t.Fatal(out, e)
 	}
 }
+func TestOverlappingProtectedGrants(t *testing.T) {
+	x := newTools(t)
+	for _, base := range []string{x.Root, t.TempDir()} {
+		for _, name := range []string{".git", ".codex-clone", ".GIT", ".CoDeX-cLoNe"} {
+			dir := filepath.Join(base, name, "nested")
+			if e := os.MkdirAll(dir, 0700); e != nil {
+				t.Fatal(e)
+			}
+			x.Extra = []string{base, filepath.Dir(dir), dir}
+			p := filepath.Join(dir, "blocked")
+			if _, e := x.Patch("*** Begin Patch\n*** Add File: " + p + "\n+changed\n*** End Patch"); e == nil {
+				t.Error("allowed", p)
+			}
+			if _, e := os.Lstat(p); !os.IsNotExist(e) {
+				t.Error(p, e)
+			}
+			safe := filepath.Join(base, "ordinary")
+			if _, e := x.Resolve(safe); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+}
