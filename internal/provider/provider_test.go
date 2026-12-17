@@ -135,7 +135,7 @@ func TestProtocols(t *testing.T) {
 				}
 				req.Messages = append(req.Messages, result.Message, Message{"user", []Block{{Type: "tool_result", ToolUseID: b.ID, Content: "tool answer"}}})
 				result, e = c.Do(context.Background(), req)
-				if e != nil || result.Message.Plain() != "done" || result.Usage != (Usage{4, 2}) {
+				if e != nil || result.Message.Plain() != "done" || result.Usage != (Usage{Input: 4, Output: 2}) {
 					t.Fatal(result, e)
 				}
 				if stream && result.Message.Content[0].Thinking != "think" {

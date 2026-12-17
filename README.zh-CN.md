@@ -2,14 +2,14 @@
 
 [英文版](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.178.0-slim.2`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
+**`slim-cdx`（`0.178.0-slim.3`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
 
-Windows 版为 **11.22 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.56–7.24 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
+Windows 版为 **11.33 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.69–7.35 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
 
 > 同系列的三个项目
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.3`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.3`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.2`，6.6–11.2 MiB —— 零遥测 · 三种模型协议和多文件补丁）
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.4`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.4`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.3`，6.7–11.3 MiB —— 零遥测 · 三种模型协议和多文件补丁）
 
 ---
 
@@ -29,6 +29,81 @@ Windows 版为 **11.22 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余�
   - **`apply_patch`** 自由格式补丁引擎（增/删/改/移与 `@@` 上下文匹配）、**`exec_command` + `write_stdin`** 持久命令会话与长输出落盘、**`update_plan`**、**`request_user_input`**、**`spawn_agent`**（`default`/`explorer`/`worker`/`awaiter`）、**`AGENTS.override.md` → `AGENTS.md`** 树形优先级（32 KB 预算）、**90%/95%** 上下文检查点压缩、**按最严格的规则执行**（`allow < prompt < prompt-user < forbidden`）、**技能（`SKILL.md`）**、**钩子**（命令 + HTTP）与 **HTTP MCP**。
 
 ---
+
+## 配置与项目指令
+
+工作区的 `.codex-clone/config.json` 继续提供原有配置，包括支出限制与钩子。普通配置项按以下顺序覆盖，后面的值优先。
+
+1. 原有工作区 JSON，然后读取用户目录中的 `~/.codex/config.toml`。
+2. 最近的 Git 仓库根目录下的 `.codex/config.toml`。没有 Git 仓库时使用工作区根目录。
+3. 指定 `--profile NAME` 后，依次应用用户和项目文件中的 `[profiles.NAME]`。
+4. 按顺序应用多次 `-c key=value`，再应用 `--model` 等专用命令行参数。
+
+`CODEX_MAX_TOKENS` 优先于文件默认值，显式的 `-c max_tokens=...` 和 `--max-tokens N` 又优先于该环境变量。内置解析器支持下方所示的 TOML 子集，包括带引号的字符串、整数、注释、点号路径和多行数组。`model_provider` 可选 `responses`、`openai`（聊天补全）或 `anthropic`。MCP 服务使用 HTTP 地址。请只在可信项目中加载本地配置。
+
+```toml
+model_provider = "openai"
+model = "deepseek/deepseek-v4.1-flash"
+max_tokens = 32768
+project_doc_max_bytes = 32768
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
+[profiles.inspect]
+sandbox_mode = "read-only"
+approval_policy = "never"
+
+[exec_policy]
+allow = [["git", "status"]]
+prompt = ["go test"]
+forbidden = [["git", "push"]]
+
+# 可选的 HTTP MCP 服务
+# [mcp_servers.docs]
+# url = "http://localhost:8765/mcp"
+```
+
+```powershell
+.\slim-cdx.exe --profile inspect -c model=my-model exec '追踪订单校验流程'
+.\slim-cdx.exe doctor -c approval_policy=on-failure -c sandbox_mode=workspace-write
+.\slim-cdx.exe mcp list -c mcp_servers.docs.url=http://localhost:8765/mcp
+```
+
+会话启动时记录当前目录、操作系统、命令解释器、分支和技能目录。从仓库根目录到工作目录，每层优先使用非空的 `AGENTS.override.md`，其次使用 `AGENTS.md`。总字节预算不足时优先保留更深层的指令。读取时拒绝符号链接路径。若要重新加载修改后的指令，请开启新会话。
+
+## 审批、编辑与交互
+
+`--sandbox read-only|workspace-write|danger-full-access` 可以与 `--ask-for-approval` 的四种策略独立组合。`--add-dir` 可添加文件访问目录。受限模式直接解释字面形式的 `pwd`、`ls`、`cat` 和 `echo`。只读与计划模式禁止编辑和非受限命令。工作区模式需要确认才能启动非受限命令。完整访问模式下仍会检查审批策略和前缀规则。
+
+| 审批策略 | 行为 |
+|---|---|
+| `untrusted` | 除可信字面命令和规则明确允许的前缀外，执行前询问。 |
+| `on-failure` | 先尝试受限解释器。遇到不支持的命令，再询问是否启动非受限命令。 |
+| `on-request` | 可用 `sandbox_permissions=require_escalated` 显式请求提升。需要额外权限时询问。 |
+| `never` | 不弹出确认，直接拒绝需要审批的操作。 |
+
+用户和项目目录下的 `.codex/rules/*.rules` 支持 `prefix_rule(pattern=["git", ["reset", "clean"]], decision="forbidden")` 等声明。前缀按命令词匹配。多来源规则累积生效，`forbidden` 优先于 `prompt`，`prompt` 优先于 `allow`。允许规则不能扩大沙箱权限。复杂命令会更保守地处理。前缀规则无法检查被调用程序内部的所有行为。
+
+`apply_patch` 会先校验所有文件与修改块，依次尝试精确匹配、忽略行尾空白、忽略两端空白，并保留上下文原有的空白。失败时报告补丁行与期望上下文，成功时按文件显示 `+新增行数/-删除行数`。单个文件采用原子替换，后续写入失败时尝试回滚已写文件。进程意外中断仍有可能打断多文件操作。
+
+不带参数运行 `slim-cdx` 可查看流式答复和工具进度。用 `@src/cart.js` 附加工作区文本，合计上限 128 KiB。用 `!echo ready` 按当前策略运行命令。耗时工具命令会返回 `session_id`，模型可通过 `write_stdin` 发送输入或拉取增量输出。超长输出会写入可用 `read_file` 回读的文件。
+
+- `/status`、`/model`、`/approvals`、`/sandbox`、`/cost`、`/usage`、`/mcp` 和 `/skills` 用于查看或调整设置。
+- `/init` 创建初始 `AGENTS.md`，保留已有文件。`/plan` 切换计划模式，`/compact` 压缩上下文，`/diff` 和 `/review` 用于查看差异与审查变更。
+- `/resume [ID]`、`/fork [ID]` 与 `/clear` 用于切换线程。`/rewind [N]` 恢复最近 N 步的对话、计划和已跟踪文件，默认一步。内存中保留最近 20 个检查点，切换线程或退出后清除。检测到后续外部改动时停止恢复。已产生的支出仍会保留。
+- 文件工具直接记录修改。命令执行前后会尽量为工作区内可访问的普通文件建立快照，单文件上限 4 MiB，合计上限 32 MiB、10,000 个文件。保护路径、`.build`、`node_modules`、工作区外的影响、异步后台修改与远端服务不在恢复保证范围内。
+
+## 代码审查与结构化输出
+
+```powershell
+.\slim-cdx.exe review --uncommitted '检查舍入错误'
+.\slim-cdx.exe review --base main --json
+.\slim-cdx.exe review --commit ab12cd3
+```
+
+默认审查相对 HEAD 的变更和可读的未跟踪文本文件。指定分支时，将工作区与共同祖先比较。指定提交时，检查该次提交。空差异会在本地直接结束。没有 Git 时，默认审查从工作区抽取可访问的文本，指定版本则需要 Git。审查仅使用只读工具，要求按 P0 至 P3 的优先级报告具体问题。符合 `[P1] src/cart.js:42 - 金额计算有误` 格式的发现会进入 `turn.completed` 的 `findings` 数组，包含优先级、路径、行号与说明。
+
+`--json` 输出 `thread.started`、`turn.started`、配对的 `item.started` 与 `item.completed`，以及 `turn.completed` 或 `turn.failed`。单轮 `usage` 包含 `input_tokens`、`cached_input_tokens` 和 `output_tokens`，`total_usage` 记录线程累计值。`plan.updated` 提供计划说明和步骤。默认有 15 个工具。MCP 工具较多或定义较大时，借助 `mcp_call` 按需列出和调用，保证首轮最多 16 个工具，序列化工具定义不超过 4,500 字节。
 
 ## 输出上限与截断恢复
 
@@ -96,13 +171,13 @@ printf '新增约束' | slim-cdx exec fork --last '尝试另一种方案'
 
 前往 [发布页](https://github.com/takagisangmie/slim-cdx/releases) 下载对应平台单文件及 `SHA256SUMS.txt`。
 
-| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.2`） |
+| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.3`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.22 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.70 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.24 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.10 MiB |
-| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.56 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.33 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.78 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.35 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.21 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.69 MiB |
 
 ### macOS 与 Linux
 
@@ -169,5 +244,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.2` 对应上游 `0.178.0`）。
+- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.3` 对应上游 `0.178.0`）。
 - **免责声明**　本项目是供研究与本地使用的独立洁净室实现，**与 OpenAI 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 随附组件见[第三方声明](THIRD_PARTY_NOTICES.md)。

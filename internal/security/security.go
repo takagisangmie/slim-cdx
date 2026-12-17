@@ -37,6 +37,25 @@ func Redact(s string) string {
 	}
 	return s
 }
+
+// RedactChunk holds any suffix that might be the start of a split key.
+func RedactChunk(s string) (ready, pending string) {
+	secrets.RLock()
+	defer secrets.RUnlock()
+	for _, key := range secrets.keys {
+		s = strings.ReplaceAll(s, key, "[REDACTED]")
+	}
+	end := len(s)
+	for _, key := range secrets.keys {
+		for i := min(len(s), len(key)-1); i > len(s)-end; i-- {
+			if strings.HasSuffix(s, key[:i]) {
+				end = len(s) - i
+				break
+			}
+		}
+	}
+	return s[:end], s[end:]
+}
 func Env() []string {
 	var out []string
 	for _, line := range os.Environ() {

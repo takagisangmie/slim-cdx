@@ -160,6 +160,7 @@ func (a *Agent) spawn(in Object) (string, error) {
 	c, stop := context.WithCancel(parent)
 	m := &member{ID: id, Parent: a.ID, Role: role, Root: root, Status: "running", inbox: make(chan string, 16), cancel: stop}
 	child := &Agent{costs: a.budget(), Approval: "never", Events: a.Events, Warning: a.Warning, life: c, ID: id, Thread: NewThread(), Config: a.Config, Client: a.Client, Model: a.Model, Effort: a.Effort, Tools: &tools.Tools{Root: root, Mode: mode, PlanOnly: a.Tools.PlanOnly}, Team: g, Ephemeral: a.Ephemeral, Extra: roles[role], depth: a.depth + 1}
+	child.Client.Delta = nil
 	if fork == "all" {
 		child.Thread = a.Thread.Fork()
 		child.Thread.Goal = Goal{}
@@ -299,10 +300,10 @@ func (a *Agent) collaborate(ctx context.Context, name string, in Object) (string
 }
 func teamSpecs() []provider.Tool {
 	return []provider.Tool{
-		tools.Spec("spawn_agent", "Delegate to default, explorer, worker or awaiter. fork_turns is all or none. Set worktree true for isolation.", "message role? fork_turns? worktree?:boolean"),
+		tools.Spec("spawn_agent", "Roles: default/explorer/worker/awaiter. fork_turns: all/none.", "message role? fork_turns? worktree?:boolean"),
 		tools.Spec("list_agents", "List team state.", ""),
-		tools.Spec("send_message", "Queue a follow-up for a child.", "agent_id message"),
-		tools.Spec("wait_agent", "Wait for a child or any child to settle.", "agent_id? timeout_ms?:integer"),
+		tools.Spec("send_message", "Message a child.", "agent_id message"),
+		tools.Spec("wait_agent", "Wait for any or one child.", "agent_id? timeout_ms?:integer"),
 		tools.Spec("close_agent", "Cancel a child.", "agent_id")}
 }
 func teamTool(name string) bool {

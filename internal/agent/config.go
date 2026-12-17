@@ -24,20 +24,26 @@ type Hook struct {
 	URL     string `json:"url,omitempty"`
 }
 type Config struct {
-	MaxGoalTurns int                 `json:"max_goal_turns,omitempty"`
-	MonthlyLimit float64             `json:"monthly_spending_limit_usd,omitempty"`
-	SessionLimit float64             `json:"session_spending_limit_usd,omitempty"`
-	InputPrice   float64             `json:"input_usd_per_million,omitempty"`
-	OutputPrice  float64             `json:"output_usd_per_million,omitempty"`
-	Window       int                 `json:"context_window,omitempty"`
-	DocLimit     int                 `json:"project_doc_max_bytes,omitempty"`
-	Hooks        map[string][]Hook   `json:"hooks,omitempty"`
-	Servers      map[string]string   `json:"mcp,omitempty"`
-	Rules        map[string][]string `json:"rules,omitempty"`
-	Managed      map[string][]string `json:"managed_rules,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	ModelProvider string              `json:"model_provider,omitempty"`
+	Approval      string              `json:"approval_policy,omitempty"`
+	Sandbox       string              `json:"sandbox_mode,omitempty"`
+	MaxTokens     int                 `json:"max_tokens,omitempty"`
+	Prefixes      []Prefix            `json:"-"`
+	MaxGoalTurns  int                 `json:"max_goal_turns,omitempty"`
+	MonthlyLimit  float64             `json:"monthly_spending_limit_usd,omitempty"`
+	SessionLimit  float64             `json:"session_spending_limit_usd,omitempty"`
+	InputPrice    float64             `json:"input_usd_per_million,omitempty"`
+	OutputPrice   float64             `json:"output_usd_per_million,omitempty"`
+	Window        int                 `json:"context_window,omitempty"`
+	DocLimit      int                 `json:"project_doc_max_bytes,omitempty"`
+	Hooks         map[string][]Hook   `json:"hooks,omitempty"`
+	Servers       map[string]string   `json:"mcp,omitempty"`
+	Rules         map[string][]string `json:"rules,omitempty"`
+	Managed       map[string][]string `json:"managed_rules,omitempty"`
 }
 
-func ReadConfig(root string) (Config, error) {
+func ReadLegacy(root string) (Config, error) {
 	var c Config
 	p, e := security.Safe(root, ".codex-clone/config.json", true)
 	if e != nil {
@@ -142,7 +148,14 @@ func (a *Agent) hook(ctx context.Context, event string, payload Object) error {
 		data := Object{"event": event, "thread_id": a.Thread.ID, "payload": payload}
 		var out []byte
 		if h.Command != "" {
-			if a.Tools.Mode != "danger-full-access" && !a.approve("Run unrestricted hook "+h.Command) {
+			decision, matched, err := a.Config.CommandDecision(h.Command)
+			if err != nil {
+				return err
+			}
+			if decision == "forbidden" {
+				return fmt.Errorf("%s hook forbidden by exec policy", event)
+			}
+			if (a.Tools.Mode != "danger-full-access" || decision != "allow" || a.Approval == "untrusted" && !matched) && !a.approve("Run unrestricted hook "+h.Command) {
 				return fmt.Errorf("command hook requires approval")
 			}
 			sub, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -213,7 +226,7 @@ func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 	var all []provider.Tool
 	for server, url := range a.Config.Servers {
 		r := remote{url: url}
-		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.2"}}); e != nil {
+		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.3"}}); e != nil {
 			return nil, e
 		}
 		if _, e := r.rpc(ctx, "notifications/initialized", Object{}); e != nil {

@@ -2,14 +2,14 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-cdx` (`0.178.0-slim.2`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
+**`slim-cdx` (`0.178.0-slim.3`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
 
-The Windows build is **11.22 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.56–7.24 MiB** and use either system ripgrep or the built-in search.
+The Windows build is **11.33 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.69–7.35 MiB** and use either system ripgrep or the built-in search.
 
 > Related projects in the `slim-*` family
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.3`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.3`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.2`, 6.6–11.2 MiB — Go + Windows `rg` · Zero Telemetry · 42× smaller · Responses/Chat/Messages · `apply_patch`)
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.4`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.4`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.3`, 6.7–11.3 MiB — Go + Windows `rg` · Zero Telemetry · 41× smaller · Responses/Chat/Messages · `apply_patch`)
 
 ---
 
@@ -29,6 +29,81 @@ The Windows build is **11.22 MiB** including a SHA-256-verified `rg.exe`. Linux 
   - **`apply_patch`** Freeform patch engine (`Add` / `Delete` / `Update` / `Move` / `@@` context hunks), **`exec_command` + `write_stdin`** persistent sessions with output spill, **`update_plan`**, **`request_user_input`**, **`spawn_agent`** (`default`/`explorer`/`worker`/`awaiter`), **`AGENTS.override.md` → `AGENTS.md`** hierarchy (32 KB budget), **90%/95%** context checkpoint compaction, **strictest-wins** policy rules (`allow < prompt < prompt-user < forbidden`), **Agent Skills (`SKILL.md`)**, **Hooks** (Command + HTTP), and **HTTP MCP**.
 
 ---
+
+## Configuration and project instructions
+
+The workspace file `.codex-clone/config.json` still supplies legacy settings, including spending limits and hooks. For scalar settings, the last matching source wins in this order.
+
+1. Legacy workspace JSON, then `~/.codex/config.toml`.
+2. `.codex/config.toml` at the nearest Git root, or the workspace root outside Git.
+3. The selected `[profiles.NAME]` from the user and project files when `--profile NAME` is present.
+4. Repeated `-c key=value` arguments in order, then dedicated CLI flags such as `--model`.
+
+`CODEX_MAX_TOKENS` overrides file defaults. An explicit `-c max_tokens=...` or `--max-tokens N` wins over that variable. The built-in reader supports the fields below, quoted strings, integers, comments, dotted settings and multiline arrays. It implements a subset of TOML. Use `responses`, `openai` (Chat) or `anthropic` as `model_provider`. MCP servers use HTTP URLs. Trust the project configuration before running a session.
+
+```toml
+model_provider = "openai"
+model = "deepseek/deepseek-v4.1-flash"
+max_tokens = 32768
+project_doc_max_bytes = 32768
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
+[profiles.inspect]
+sandbox_mode = "read-only"
+approval_policy = "never"
+
+[exec_policy]
+allow = [["git", "status"]]
+prompt = ["go test"]
+forbidden = [["git", "push"]]
+
+# Optional HTTP MCP endpoint
+# [mcp_servers.docs]
+# url = "http://localhost:8765/mcp"
+```
+
+```sh
+slim-cdx --profile inspect -c model=my-model exec 'Trace order validation'
+slim-cdx doctor -c approval_policy=on-failure -c sandbox_mode=workspace-write
+slim-cdx mcp list -c mcp_servers.docs.url=http://localhost:8765/mcp
+```
+
+The session captures the working directory, OS, shell, branch and skill catalog once. It reads one applicable document per directory from the repository root to the working directory. A nonempty `AGENTS.override.md` takes precedence over `AGENTS.md`. More specific directories take priority when the byte budget runs out. Linked paths are rejected. Start a new session to pick up changed guidance.
+
+## Approvals, edits and interactive sessions
+
+Choose `--sandbox read-only|workspace-write|danger-full-access` independently of `--ask-for-approval`. `--add-dir` grants additional file roots. In restricted modes the CLI interprets literal `pwd`, `ls`, `cat` and `echo` directly. Read-only and Plan modes block edits and unrestricted shells. In workspace mode an unrestricted shell requires confirmation. In full access mode shell commands run directly unless an approval or prefix rule intervenes.
+
+| Approval | Behavior |
+|---|---|
+| `untrusted` | Ask about unfamiliar commands unless a matching rule permits them. |
+| `on-failure` | Try the restricted interpreter first. Ask before using a shell if the command is unsupported. |
+| `on-request` | Allow explicit escalation requests via `sandbox_permissions=require_escalated`. Ask when an unrestricted command needs permission. |
+| `never` | Do not prompt. Deny actions that require approval. |
+
+User and project `.codex/rules/*.rules` files accept declarations such as `prefix_rule(pattern=["git", ["reset", "clean"]], decision="forbidden")`. Prefixes match command words. Restrictions accumulate across sources and overrides. The strongest result wins, with `forbidden` above `prompt` above `allow`. An allow rule cannot expand the sandbox. Shell syntax is handled conservatively. These rules cover command prefixes and cannot inspect everything a program may do.
+
+`apply_patch` validates every file and hunk before writing. It tries exact lines, then ignores trailing whitespace, then trims both ends. Context retains its original whitespace. Errors identify the patch location and expected context. Successful edits report `+added/-removed` per file. Each file is replaced atomically, with rollback attempted on a later write failure. A process crash can interrupt a multi-file operation.
+
+Run `slim-cdx` without arguments to stream responses and see tool progress. Use `@src/cart.js` to attach workspace text (128 KiB total), or `!echo ready` to run a command under the active policy. Long-running model commands return a `session_id`. The model can send input or poll incremental output with `write_stdin`. Large output spills to a file that `read_file` can open.
+
+- Inspect or change settings with `/status`, `/model`, `/approvals`, `/sandbox`, `/cost`, `/usage`, `/mcp` and `/skills`.
+- Use `/init` to create a starter `AGENTS.md` without replacing an existing file. `/plan` toggles planning. `/compact` summarizes context. `/diff` and `/review` inspect changes.
+- `/resume [ID]`, `/fork [ID]` and `/clear` switch threads. `/rewind [N]` restores dialogue, plan and tracked files for the last N steps (default one). The last 20 checkpoints stay in memory until a thread switch or exit. A conflicting edit stops restoration. Spending already incurred remains charged.
+- File tools record their changes directly. Shell snapshots are best effort, limited to accessible workspace files up to 4 MiB each, 32 MiB total and 10,000 files. Protected paths, `.build`, `node_modules`, external effects, detached work and remote services are outside this guarantee.
+
+## Review and structured output
+
+```sh
+slim-cdx review --uncommitted 'Check rounding errors'
+slim-cdx review --base main --json
+slim-cdx review --commit ab12cd3
+```
+
+The default review covers tracked changes against HEAD and readable untracked text. A base review compares the working tree to the merge base. A commit review examines that revision. An empty diff finishes locally. Without Git, default review samples accessible workspace text. Revision selection requires Git. Reviews use a read-only tool set and request concrete findings ordered from P0 to P3. Canonical findings such as `[P1] src/cart.js:42 - Incorrect total` become `findings` entries with priority, path, line and message in `turn.completed`.
+
+`--json` emits `thread.started`, `turn.started`, paired `item.started` and `item.completed` events, then `turn.completed` or `turn.failed`. Per-turn `usage` includes `input_tokens`, `cached_input_tokens` and `output_tokens`. `total_usage` tracks the thread. `plan.updated` carries the explanation and steps. The built-in set uses 15 tool definitions. Multiple or oversized MCP schemas use `mcp_call` to list and invoke tools on demand, keeping the initial request within 16 tools and 4,500 bytes of serialized tool definitions.
 
 ## Output limits and interrupted calls
 
@@ -95,13 +170,13 @@ The workspace ledger at `.codex-clone/spending.json` tracks UTC calendar months 
 
 Download the matching asset and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-cdx/releases).
 
-| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.2`) |
+| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.3`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.22 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.70 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.24 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.10 MiB |
-| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.56 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.33 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.78 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.35 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.21 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.69 MiB |
 
 ### macOS and Linux
 
@@ -168,5 +243,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.2` tracks upstream `0.178.0`).
+- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.3` tracks upstream `0.178.0`).
 - This independent clean-room implementation is intended for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by OpenAI.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

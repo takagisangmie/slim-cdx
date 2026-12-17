@@ -19,13 +19,15 @@ import (
 
 type Object = provider.Object
 type Tools struct {
-	Root, Mode string
-	Extra      []string
-	PlanOnly   bool
-	Plan       []any
-	Sessions   Sessions
-	Ask        func(string) (string, error)
-	Approve    func(string) bool
+	Tracking    Changes
+	Root, Mode  string
+	Extra       []string
+	PlanOnly    bool
+	Plan        []any
+	Explanation string
+	Sessions    Sessions
+	Ask         func(string) (string, error)
+	Approve     func(string) bool
 }
 
 func Str(a Object, k string) string { s, _ := a[k].(string); return s }
@@ -66,15 +68,15 @@ func Spec(name, description, fields string) provider.Tool {
 }
 func (t *Tools) Specs() []provider.Tool {
 	desc := []provider.Tool{
-		Spec("read_file", "Read numbered lines, using one-based offset.", "path offset?:integer limit?:integer"),
+		Spec("read_file", "Read numbered lines (offset starts at 1).", "path offset?:integer limit?:integer"),
 		Spec("list_directory", "List entries at a path.", "path? offset?:integer limit?:integer"),
-		Spec("search_files", "Search file contents with a regular expression.", "pattern path? glob? limit?:integer offset?:integer"),
-		Spec("exec_command", "Start a "+shellDescription+" command. Poll a returned session_id. Restricted sessions support literal pwd, ls, cat, echo.", "cmd workdir? yield_time_ms?:integer max_output_tokens?:integer"),
+		Spec("search_files", "Search by regex.", "pattern path? glob? limit?:integer offset?:integer"),
+		Spec("exec_command", "Run "+shellDescription+". Poll session_id with write_stdin.", "cmd workdir? sandbox_permissions? yield_time_ms?:integer max_output_tokens?:integer"),
 		Spec("write_stdin", "Write to a session or poll with empty chars.", "session_id:integer chars? yield_time_ms?:integer max_output_tokens?:integer"),
 		Spec("update_plan", "Set plan, an array of {step,status} with pending, in_progress or completed.", "plan:array explanation?"),
 		Spec("request_user_input", "Ask questions as {id,question,options:[{label,description}]} objects.", "questions:array")}
 	if t.Mode != "read-only" && !t.PlanOnly {
-		desc = append(desc, Spec("write_file", "Atomically create or replace one file with its complete text. Use apply_patch for partial edits.", "path content"), Spec("apply_patch", "Submit *** Begin Patch then *** Add File: path (+lines), *** Delete File: path or *** Update File: path with optional *** Move to: path and @@ hunks using space/-/+ lines. Finish with *** End Patch.", "patch"))
+		desc = append(desc, Spec("write_file", "Create or replace a whole file.", "path content"), Spec("apply_patch", "*** Begin Patch, *** Add/Delete/Update File: path, optional *** Move to: path, @@ hunks (space/-/+), *** End Patch.", "patch"))
 	}
 	return desc
 }
@@ -286,9 +288,24 @@ func (t *Tools) Update(a Object) (string, error) {
 		return "", fmt.Errorf("only one in_progress step is allowed")
 	}
 	t.Plan = plan
-	return JSON(plan), nil
+	t.Explanation = Str(a, "explanation")
+	return JSON(Object{"explanation": t.Explanation, "plan": plan}), nil
+}
+func LiteralCommand(line string) bool {
+	if strings.ContainsAny(line, ";&|\n\r$<>\x60(){}") {
+		return false
+	}
+	op, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+	switch strings.ToLower(op) {
+	case "echo", "pwd", "cat", "type", "ls", "dir":
+		return true
+	}
+	return false
 }
 func (t *Tools) Run(ctx context.Context, name string, a Object) (string, error) {
+	return t.RunWithPolicy(ctx, name, a, "on-request", false)
+}
+func (t *Tools) RunWithPolicy(ctx context.Context, name string, a Object, approval string, approved bool) (string, error) {
 	path := Str(a, "path")
 	if path == "" {
 		path = Str(a, "file_path")
@@ -319,9 +336,21 @@ func (t *Tools) Run(ctx context.Context, name string, a Object) (string, error) 
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}
-		if err = atomicFile(target, []byte(content), mode); err != nil {
+		if err = checkWrite(target); err != nil {
 			return "", err
 		}
+		w := replacement{path: target, new: []byte(content), mode: mode, original: mode}
+		if t.Tracking != nil {
+			w.old, err = os.ReadFile(target)
+			if err != nil && !os.IsNotExist(err) {
+				return "", err
+			}
+			w.exists = err == nil
+		}
+		if err = atomicFile(target, w.new, mode); err != nil {
+			return "", err
+		}
+		t.record(w)
 		return fmt.Sprintf("Wrote %d bytes to %s", len(content), path), nil
 	case "apply_patch":
 		if t.PlanOnly {
@@ -358,6 +387,9 @@ func (t *Tools) Run(ctx context.Context, name string, a Object) (string, error) 
 	case "exec_command", "write_stdin":
 		id := Num(a, "session_id", 0)
 		var e error
+		if name == "write_stdin" && (t.Mode == "read-only" || t.PlanOnly) && Str(a, "chars") != "" {
+			return "", fmt.Errorf("session input disabled")
+		}
 		if name == "exec_command" {
 			dir, e := t.Resolve(Str(a, "workdir"))
 			if e != nil {
@@ -368,33 +400,50 @@ func (t *Tools) Run(ctx context.Context, name string, a Object) (string, error) 
 				return "", fmt.Errorf("cmd required")
 			}
 			if t.Mode != "danger-full-access" || t.PlanOnly {
+				// Only on-request may ask to bypass the literal interpreter up front.
+				escalate := approval == "on-request" && Str(a, "sandbox_permissions") == "require_escalated"
 				op, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
 				arg = strings.Trim(arg, " \"'")
 				var s string
-				safe := true
-				switch strings.ToLower(op) {
-				case "pwd":
-					s = dir
-				case "echo":
-					s = arg + "\n"
-				case "ls", "dir":
-					s, e = t.List(filepath.Join(dir, arg), off, lim)
-				case "cat", "type":
-					s, e = t.Read(filepath.Join(dir, arg), off, lim)
-				default:
-					safe = false
+				safe := !escalate && LiteralCommand(line)
+				if safe {
+					switch strings.ToLower(op) {
+					case "pwd":
+						s = dir
+					case "echo":
+						s = arg + "\n"
+					case "ls", "dir":
+						s, e = t.List(filepath.Join(dir, arg), off, lim)
+					case "cat", "type":
+						s, e = t.Read(filepath.Join(dir, arg), off, lim)
+					default:
+						safe = false
+					}
 				}
 				if safe {
 					return JSON(Object{"output": s, "exit_code": 0}), e
 				}
-				if t.PlanOnly || t.Mode == "read-only" || t.Approve == nil || !t.Approve("Run unrestricted shell in "+dir+"? "+line) {
+				msg := "Run unrestricted shell in " + dir + "? " + line
+				if approval == "on-failure" {
+					msg = "Restricted execution unavailable. " + msg
+				}
+				if t.PlanOnly || t.Mode == "read-only" {
+					return "", fmt.Errorf("read-only shell supports literal pwd, ls, cat, echo")
+				}
+				if approval == "never" || !approved && (t.Approve == nil || !t.Approve(msg)) {
 					return "", fmt.Errorf("unrestricted shell requires approval")
 				}
+			}
+			if t.Tracking != nil {
+				defer t.trackShell()()
 			}
 			id, e = t.Sessions.Start(ctx, line, dir)
 			if e != nil {
 				return "", e
 			}
+		}
+		if name == "write_stdin" && t.Tracking != nil {
+			defer t.trackShell()()
 		}
 		result, e := t.Poll(ctx, id, Str(a, "chars"), Num(a, "yield_time_ms", 1000), Num(a, "max_output_tokens", 4096))
 		return JSON(result), e

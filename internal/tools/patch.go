@@ -11,6 +11,7 @@ import (
 type change struct {
 	kind, path, to string
 	body           []string
+	line           int
 }
 
 func directive(s string) (string, string) {
@@ -36,6 +37,9 @@ func parsePatch(raw string) ([]change, error) {
 		c := change{kind: kind, path: path}
 		if kind == "Update" && strings.HasPrefix(lines[i], "*** Move to: ") {
 			c.to = strings.TrimSpace(strings.TrimPrefix(lines[i], "*** Move to: "))
+			if c.to == "" {
+				return nil, fmt.Errorf("missing destination at patch line %d", i+1)
+			}
 			i++
 		}
 		start := i
@@ -46,6 +50,10 @@ func parsePatch(raw string) ([]change, error) {
 			i++
 		}
 		c.body = lines[start:i]
+		c.line = start + 1
+		if kind == "Update" && c.to == "" && len(c.body) == 0 {
+			return nil, fmt.Errorf("%s: empty update at patch line %d", path, c.line)
+		}
 		if kind == "Delete" && len(c.body) > 0 {
 			return nil, fmt.Errorf("unexpected delete body")
 		}
@@ -76,7 +84,7 @@ func locate(src, want []string, start int, eof bool) int {
 	}
 	return -1
 }
-func edit(data string, body []string) (string, error) {
+func edit(data string, body []string, first int) (string, error) {
 	sep := "\n"
 	if strings.Contains(data, "\r\n") {
 		sep = "\r\n"
@@ -88,20 +96,23 @@ func edit(data string, body []string) (string, error) {
 	var out []string
 	cursor := 0
 	for i := 0; i < len(body); {
+		anchored := false
 		if strings.HasPrefix(body[i], "@@") {
 			anchor := strings.TrimSpace(body[i][2:])
 			i++
 			if anchor != "" && !strings.HasPrefix(anchor, "-") {
+				anchored = true
 				idx := locate(lines, []string{anchor}, cursor, false)
 				if idx < 0 {
-					return "", fmt.Errorf("missing anchor %q", anchor)
+					return "", fmt.Errorf("patch line %d, source line %d: missing anchor %q", first+i-1, cursor+1, anchor)
 				}
 				out = append(out, lines[cursor:idx+1]...)
 				cursor = idx + 1
 			}
 		}
-		var before, after []string
+		var before []string
 		eof := false
+		changed := false
 		start := i
 		for i < len(body) && !strings.HasPrefix(body[i], "@@") {
 			l := body[i]
@@ -114,26 +125,44 @@ func edit(data string, body []string) (string, error) {
 				l = " "
 			}
 			switch l[0] {
-			case ' ':
+			case ' ', '-':
 				before = append(before, l[1:])
-				after = append(after, l[1:])
-			case '-':
-				before = append(before, l[1:])
+				if l[0] == '-' {
+					changed = true
+				}
 			case '+':
-				after = append(after, l[1:])
+				changed = true
 			default:
-				return "", fmt.Errorf("bad hunk line %q", l)
+				return "", fmt.Errorf("patch line %d: bad hunk line %q", first+i-1, l)
 			}
 		}
-		if i == start {
-			return "", fmt.Errorf("empty hunk")
+		if i == start || !changed {
+			return "", fmt.Errorf("patch line %d: empty hunk", first+start)
 		}
 		n := locate(lines, before, cursor, eof)
+		if anchored && len(before) == 0 && !eof {
+			n = cursor
+		}
 		if n < 0 {
-			return "", fmt.Errorf("hunk context mismatch")
+			return "", fmt.Errorf("patch line %d, source line %d: context mismatch, expected %q", first+start, cursor+1, strings.Join(before[:min(3, len(before))], "\\n"))
 		}
 		out = append(out, lines[cursor:n]...)
-		out = append(out, after...)
+		// A fuzzy match must not rewrite unrelated whitespace in context lines.
+		pos := n
+		for _, l := range body[start:i] {
+			if l == "" {
+				l = " "
+			}
+			switch l[0] {
+			case ' ':
+				out = append(out, lines[pos])
+				pos++
+			case '-':
+				pos++
+			case '+':
+				out = append(out, l[1:])
+			}
+		}
 		cursor = n + len(before)
 	}
 	out = append(out, lines[cursor:]...)
@@ -146,25 +175,23 @@ func edit(data string, body []string) (string, error) {
 // All source and destination checks precede the first replacement. On
 // commit errors, restore the originals in reverse order.
 func (t *Tools) Patch(raw string) (string, error) {
-	if t.Mode == "read-only" {
+	if t.Mode == "read-only" || t.PlanOnly {
 		return "", fmt.Errorf("read-only sandbox")
 	}
 	ops, e := parsePatch(raw)
 	if e != nil {
 		return "", e
 	}
-	type replacement struct {
-		path           string
-		old, new       []byte
-		exists, remove bool
-		mode           os.FileMode
-	}
+
 	var writes []replacement
 	var log strings.Builder
 	used := map[string]bool{}
 	check := func(p string) (string, error) {
 		f, e := t.Resolve(p)
 		if e != nil {
+			return "", e
+		}
+		if e = checkWrite(f); e != nil {
 			return "", e
 		}
 		k := f
@@ -188,9 +215,9 @@ func (t *Tools) Patch(raw string) (string, error) {
 				return "", fmt.Errorf("file exists or inaccessible: %s", op.path)
 			}
 			var b strings.Builder
-			for _, line := range op.body {
+			for j, line := range op.body {
 				if !strings.HasPrefix(line, "+") {
-					return "", fmt.Errorf("add lines need +")
+					return "", fmt.Errorf("%s: patch line %d: add lines need +", op.path, op.line+j)
 				}
 				b.WriteString(line[1:] + "\n")
 			}
@@ -200,7 +227,11 @@ func (t *Tools) Patch(raw string) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			if !st.Mode().IsRegular() {
+				return "", fmt.Errorf("%s: regular file required", op.path)
+			}
 			w.mode = st.Mode().Perm()
+			w.original = w.mode
 			w.old, e = os.ReadFile(f)
 			if e != nil {
 				return "", e
@@ -211,7 +242,7 @@ func (t *Tools) Patch(raw string) (string, error) {
 			} else {
 				w.new = w.old
 				if len(op.body) > 0 {
-					v, e := edit(string(w.old), op.body)
+					v, e := edit(string(w.old), op.body, op.line)
 					if e != nil {
 						return "", fmt.Errorf("%s: %w", op.path, e)
 					}
@@ -231,8 +262,51 @@ func (t *Tools) Patch(raw string) (string, error) {
 			}
 		}
 		writes = append(writes, w)
-		fmt.Fprintln(&log, op.kind, op.path, op.to)
+		plus, minus := 0, 0
+		for _, l := range op.body {
+			if strings.HasPrefix(l, "+") {
+				plus++
+			} else if strings.HasPrefix(l, "-") {
+				minus++
+			}
+		}
+		if op.kind == "Delete" && len(w.old) > 0 {
+			minus = strings.Count(string(w.old), "\n")
+			if w.old[len(w.old)-1] != '\n' {
+				minus++
+			}
+		}
+		name := op.path
+		if op.to != "" {
+			name += " -> " + op.to
+		}
+		fmt.Fprintf(&log, "%s %s +%d/-%d\n", op.kind, name, plus, minus)
 	}
+	for name := range used {
+		for dir := filepath.Dir(name); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if used[dir] {
+				return "", fmt.Errorf("file cannot also be a parent directory: %s", dir)
+			}
+		}
+	}
+	if e = commit(writes); e != nil {
+		return "", e
+	}
+	for _, w := range writes {
+		t.record(w)
+	}
+	return log.String(), nil
+}
+
+type replacement struct {
+	path           string
+	old, new       []byte
+	exists, remove bool
+	mode, original os.FileMode
+}
+
+func commit(writes []replacement) error {
+	var e error
 	for i, w := range writes {
 		if w.remove {
 			e = os.Remove(w.path)
@@ -244,7 +318,7 @@ func (t *Tools) Patch(raw string) (string, error) {
 				v := writes[j]
 				var undo error
 				if v.exists {
-					undo = atomicFile(v.path, v.old, v.mode)
+					undo = atomicFile(v.path, v.old, v.original)
 				} else {
 					undo = os.Remove(v.path)
 				}
@@ -252,10 +326,19 @@ func (t *Tools) Patch(raw string) (string, error) {
 					e = fmt.Errorf("%w; rollback failed: %v", e, undo)
 				}
 			}
-			return "", e
+			return e
 		}
 	}
-	return log.String(), nil
+	return nil
+}
+func checkWrite(path string) error {
+	parts := strings.Split(strings.ToLower(filepath.ToSlash(path)), "/")
+	for i, part := range parts {
+		if part == ".codex" && i+1 < len(parts) && (parts[i+1] == "config.toml" || parts[i+1] == "rules") {
+			return fmt.Errorf("protected configuration path: %s", path)
+		}
+	}
+	return nil
 }
 func Atomic(path string, b []byte) error { return atomicFile(path, b, 0) }
 

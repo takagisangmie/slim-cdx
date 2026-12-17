@@ -20,23 +20,29 @@ import (
 	"strings"
 )
 
-const version = "0.178.0-slim.2"
+const version = "0.178.0-slim.3"
 
 var help = "slim-cdx " + version + `
   exec|review [flags] [prompt]    prompt also accepted via stdin or -p
   [exec] resume|fork [--last|THREAD_ID] [prompt]    threads list
+  review [--uncommitted | --base BRANCH | --commit SHA] [focus]
+  --profile NAME  -c key=value (repeat for additional settings)
   --goal OBJECTIVE --max-turns N --effort LEVEL
   --max-tokens N    output limit (CODEX_MAX_TOKENS, default ` + strconv.Itoa(provider.DefaultMaxTokens) + `)
-  REPL: /goal OBJECTIVE|status|clear    /persistent    /status
+  REPL: /goal OBJECTIVE|status|clear  /persistent  /status  /cost  /model
+        /approvals /sandbox /diff /review /compact /plan /init /resume /fork
+        /clear /mcp /skills /rewind [N] @path !cmd
   auth login|status|logout [--global]   skills    doctor
   mcp add NAME URL | mcp list | mcp remove NAME
   --provider responses|openai|anthropic --base-url URL --api-key KEY --model MODEL
   --worktree DIR (-w) --ephemeral --json -o FILE --output-schema JSON|PATH
   --sandbox read-only|workspace-write|danger-full-access --add-dir PATH
-  --ask-for-approval on-request|never --dangerously-bypass-approvals-and-sandbox
+  --ask-for-approval untrusted|on-failure|on-request|never --dangerously-bypass-approvals-and-sandbox
 No arguments starts the interactive terminal. /exit quits.`
 
 type options struct {
+	profile, base, commit                                string
+	overrides                                            []string
 	maxTokens                                            int
 	explicit                                             map[string]bool
 	goal, turns                                          string
@@ -49,14 +55,14 @@ type options struct {
 func parse(args []string) (options, error) {
 	v := options{explicit: map[string]bool{}, root: ".", mode: "workspace-write", approval: "on-request"}
 	var tokens string
-	flags := map[string]*string{"--max-tokens": &tokens, "--goal": &v.goal, "--max-turns": &v.turns, "--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
+	flags := map[string]*string{"--profile": &v.profile, "--base": &v.base, "--commit": &v.commit, "--max-tokens": &tokens, "--goal": &v.goal, "--max-turns": &v.turns, "--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
 	for i := 0; i < len(args); i++ {
 		k, s, has := strings.Cut(args[i], "=")
 		if k == "--" {
 			v.args = append(v.args, args[i+1:]...)
 			break
 		}
-		if dest := flags[k]; dest != nil || k == "--add-dir" {
+		if dest := flags[k]; dest != nil || k == "--add-dir" || k == "-c" {
 			v.explicit[k] = true
 			if !has {
 				i++
@@ -68,7 +74,9 @@ func parse(args []string) (options, error) {
 			if k == "--api-key" {
 				security.Register(s)
 			}
-			if dest == nil {
+			if k == "-c" {
+				v.overrides = append(v.overrides, s)
+			} else if dest == nil {
 				v.extra = append(v.extra, s)
 			} else {
 				*dest = s
@@ -76,6 +84,8 @@ func parse(args []string) (options, error) {
 			continue
 		}
 		switch k {
+		case "--uncommitted":
+			v.explicit[k] = true
 		case "--last":
 			v.last = true
 		case "--json":
@@ -124,25 +134,52 @@ func (v options) validate() error {
 	if v.mode != "danger-full-access" && v.mode != "read-only" && v.mode != "workspace-write" {
 		return errors.New("invalid sandbox")
 	}
-	if v.approval != "on-request" && v.approval != "never" {
+	if v.approval != "untrusted" && v.approval != "on-failure" && v.approval != "on-request" && v.approval != "never" {
 		return errors.New("invalid approval policy")
 	}
 	return nil
 }
+func (v *options) configure(c agent.Config) error {
+	if !v.explicit["--model"] && c.Model != "" {
+		v.auth.Model = c.Model
+	}
+	if !v.explicit["--provider"] && c.ModelProvider != "" {
+		v.auth.Provider = c.ModelProvider
+	}
+	if !v.explicit["--ask-for-approval"] && c.Approval != "" {
+		v.approval = c.Approval
+	}
+	if !v.explicit["--sandbox"] && c.Sandbox != "" {
+		v.mode = c.Sandbox
+	}
+	if !v.explicit["--max-tokens"] && c.MaxTokens > 0 && (os.Getenv("CODEX_MAX_TOKENS") == "" || v.hasOverride("max_tokens")) {
+		v.maxTokens = c.MaxTokens
+	}
+	return v.validate()
+}
+func (v options) hasOverride(key string) bool {
+	for _, s := range v.overrides {
+		k, _, _ := strings.Cut(s, "=")
+		if strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
+}
 func (v *options) restore(saved agent.Settings) error {
-	if !v.explicit["--model"] && saved.Model != "" {
+	if !v.explicit["--model"] && !v.hasOverride("model") && saved.Model != "" {
 		v.auth.Model = saved.Model
 	}
-	if !v.explicit["--provider"] && saved.Provider != "" {
+	if !v.explicit["--provider"] && !v.hasOverride("model_provider") && saved.Provider != "" {
 		v.auth.Provider = saved.Provider
 	}
 	if !v.explicit["--effort"] {
 		v.effort = saved.Effort
 	}
-	if !v.explicit["--sandbox"] && saved.Sandbox != "" {
+	if !v.explicit["--sandbox"] && !v.hasOverride("sandbox_mode") && saved.Sandbox != "" {
 		v.mode = saved.Sandbox
 	}
-	if !v.explicit["--ask-for-approval"] && saved.Approval != "" {
+	if !v.explicit["--ask-for-approval"] && !v.hasOverride("approval_policy") && saved.Approval != "" {
 		v.approval = saved.Approval
 	}
 	if !v.explicit["--add-dir"] {
@@ -199,6 +236,26 @@ func run(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	home, e := os.UserHomeDir()
+	if e != nil {
+		return e
+	}
+	cfg, e := agent.LoadConfig(root, home, v.profile, v.overrides)
+	if e != nil {
+		return e
+	}
+	if e = v.configure(cfg); e != nil {
+		return e
+	}
+	count := 0
+	for _, flag := range []string{"--base", "--commit", "--uncommitted"} {
+		if v.explicit[flag] {
+			count++
+		}
+	}
+	if count > 1 || count > 0 && cmd != "review" || v.explicit["--base"] && v.base == "" || v.explicit["--commit"] && v.commit == "" {
+		return errors.New("review accepts one of --uncommitted, --base BRANCH, --commit SHA")
+	}
 	nested := cmd == "exec" && len(rest) > 0 && (rest[0] == "resume" || rest[0] == "fork")
 	if nested {
 		cmd, rest = rest[0], rest[1:]
@@ -231,10 +288,6 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("protected additional directory %s", p)
 		}
 		t.Extra = append(t.Extra, p)
-	}
-	home, e := os.UserHomeDir()
-	if e != nil {
-		return e
 	}
 	local, e := security.Safe(root, ".codex-clone/auth.json", true)
 	if e != nil {
@@ -292,10 +345,6 @@ func run(ctx context.Context, args []string) error {
 		printJSON(auth.Status())
 		return nil
 	}
-	cfg, e := agent.ReadConfig(root)
-	if e != nil {
-		return e
-	}
 	runtimeConfig := cfg
 	if e = runtimeConfig.ApplyEnvironment(); e != nil {
 		return e
@@ -308,14 +357,14 @@ func run(ctx context.Context, args []string) error {
 		runtimeConfig.MaxGoalTurns = n
 	}
 	a := &agent.Agent{Tools: t, Approval: v.approval, Config: runtimeConfig, Team: agent.NewTeam(ctx), Thread: thread, Ephemeral: v.ephemeral, Model: auth.Model, Effort: v.effort, Warning: os.Stderr, Client: provider.Client{MaxTokens: v.maxTokens, Provider: auth.Provider, BaseURL: auth.Base, Key: auth.Key}}
-	defer a.Team.Close()
+	defer func() { a.Team.Close() }()
 	if v.events {
 		a.Events = os.Stdout
 	}
 	switch cmd {
 	case "doctor":
 		rg, embedded := overlay.SearchBinary()
-		printJSON(agent.Object{"version": version, "workspace": root, "auth": auth.Status(), "embedded_rg": embedded, "cache_dir": overlay.CacheDir(), "rg_path": rg, "sandbox": t.Mode})
+		printJSON(agent.Object{"version": version, "workspace": root, "auth": auth.Status(), "embedded_rg": embedded, "cache_dir": overlay.CacheDir(), "rg_path": rg, "sandbox": t.Mode, "approval": v.approval, "max_tokens": v.maxTokens, "project_doc_max_bytes": cfg.DocLimit})
 		return nil
 	case "skills":
 		printJSON(agent.Skills(agent.Project(root)))
@@ -329,8 +378,16 @@ func run(ctx context.Context, args []string) error {
 			printJSON(cfg.Servers)
 			return nil
 		case rest[0] == "add" && len(rest) == 3:
+			cfg, e = agent.ReadLegacy(root)
+			if e != nil {
+				return e
+			}
 			cfg.Servers[rest[1]] = rest[2]
 		case rest[0] == "remove" && len(rest) == 2:
+			cfg, e = agent.ReadLegacy(root)
+			if e != nil {
+				return e
+			}
 			delete(cfg.Servers, rest[1])
 		default:
 			return errors.New("invalid mcp arguments")
@@ -359,6 +416,7 @@ func run(ctx context.Context, args []string) error {
 			cmd = "exec"
 		}
 	case "review":
+		a.Reviewing = true
 		a.Extra = prompts.Review
 		t.Mode = "read-only"
 	case "exec", "repl":
@@ -376,7 +434,7 @@ func run(ctx context.Context, args []string) error {
 	stat, _ := os.Stdin.Stat()
 	if cmd == "repl" || stat != nil && stat.Mode()&os.ModeCharDevice != 0 {
 		t.Ask = ask
-		if v.approval == "on-request" {
+		if cmd == "repl" || a.Approval != "never" {
 			t.Approve = func(q string) bool { s, e := ask(q + " [y/N]"); return e == nil && (s == "y" || s == "yes") }
 		}
 	}
@@ -400,8 +458,14 @@ func run(ctx context.Context, args []string) error {
 	if cmd == "exec" && prompt == "" && thread.Goal.Status == "active" {
 		prompt = thread.Goal.Objective
 	}
+	emptyReview := false
 	if cmd == "review" {
-		prompt += "\nReview this workspace:\n" + agent.Review(ctx, t)
+		diff, err := agent.CollectReview(ctx, t, v.base, v.commit)
+		if err != nil {
+			return a.FailedReview(err)
+		}
+		emptyReview = strings.TrimSpace(diff) == ""
+		prompt += "\nReview these changes:\n" + diff
 	}
 	if prompt == "" {
 		return errors.New("prompt required")
@@ -433,7 +497,12 @@ func run(ctx context.Context, args []string) error {
 			return validate(schema, data, "$")
 		}
 	}
-	answer, e := a.Run(ctx, prompt, cmd == "exec")
+	var answer string
+	if emptyReview {
+		answer, e = a.EmptyReview()
+	} else {
+		answer, e = a.Run(ctx, prompt, cmd == "exec")
+	}
 	if e != nil {
 		return e
 	}
@@ -452,6 +521,15 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, ask func(string) (string, error)) error {
+	if a.Events == nil {
+		a.Progress = os.Stdout
+	}
+	var checkpoints history
+	report := func(e error) {
+		if e != nil {
+			fmt.Fprintln(os.Stderr, security.Redact(e.Error()))
+		}
+	}
 	for {
 		line, e := ask("codex>")
 		if e == io.EOF {
@@ -467,6 +545,40 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			continue
 		case "/exit":
 			return nil
+		case "/approvals", "/sandbox":
+			v := options{approval: a.Approval, mode: a.Tools.Mode}
+			if value != "" {
+				if k == "/approvals" {
+					v.approval = value
+				} else {
+					v.mode = value
+				}
+				if e = v.validate(); e != nil {
+					report(e)
+					continue
+				}
+				a.Tools.Sessions.Reset()
+				a.Tools.Mode, a.Approval = v.mode, v.approval
+				report(a.Save())
+			}
+			printJSON(agent.Object{"sandbox": a.Tools.Mode, "approval": a.Approval})
+		case "/mcp":
+			printJSON(a.Config.Servers)
+		case "/cost":
+			spending, e := a.Spending()
+			if e != nil {
+				report(e)
+			} else {
+				printJSON(spending)
+			}
+		case "/clear", "/fork", "/resume":
+			if e = changeThread(ctx, a, &auth, path, k, value); e != nil {
+				report(e)
+			} else {
+				checkpoints = nil
+			}
+		case "/rewind":
+			report(checkpoints.rewind(a, value))
 		case "/config":
 			printJSON(a.Config)
 		case "/status":
@@ -475,7 +587,9 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 				return err
 			}
 			auth.Model = a.Model
-			printJSON(agent.Object{"auth": auth.Status(), "thread": a.Thread.ID, "sandbox": a.Tools.Mode, "plan": a.Tools.PlanOnly, "approval": a.Approval, "add_dirs": a.Tools.Extra, "effort": a.Effort, "goal": a.Thread.Goal, "persistent": a.Thread.Persistent, "spending": spending})
+			usage := a.Thread.Total()
+			hit := 100 * float64(usage.Cached) / float64(max(usage.Input, 1))
+			printJSON(agent.Object{"auth": auth.Status(), "usage": usage, "cache_hit_percent": hit, "max_tokens": a.Client.MaxTokens, "thread": a.Thread.ID, "sandbox": a.Tools.Mode, "plan": a.Tools.PlanOnly, "approval": a.Approval, "add_dirs": a.Tools.Extra, "effort": a.Effort, "goal": a.Thread.Goal, "persistent": a.Thread.Persistent, "spending": spending})
 		case "/goal":
 			switch value {
 			case "", "status":
@@ -524,7 +638,14 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			}
 			fmt.Println("Checkpoint saved")
 		case "/diff":
-			fmt.Println(agent.Review(ctx, a.Tools))
+			diff, err := agent.CollectReview(ctx, a.Tools, "", "")
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			} else if diff == "" {
+				fmt.Println(agent.NoChanges)
+			} else {
+				fmt.Println(diff)
+			}
 		case "/usage":
 			printJSON(a.Thread.Total())
 		case "/agents":
@@ -545,12 +666,7 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 				return e
 			}
 		default:
-			answer, e := a.Run(ctx, line, a.Thread.Persistent)
-			if e != nil {
-				fmt.Fprintln(os.Stderr, security.Redact(e.Error()))
-			} else if a.Events == nil {
-				fmt.Println(answer)
-			}
+			report(checkpoints.capture(a, func() error { return runInput(ctx, a, line) }))
 		}
 	}
 }

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slim/internal/provider"
 	"slim/internal/security"
 	"slim/internal/tools"
@@ -19,6 +19,10 @@ import (
 )
 
 type Agent struct {
+	Reviewing                bool
+	Progress                 io.Writer
+	header, docs             string
+	remoteSpecs              []provider.Tool
 	Approval                 string
 	continueGoal             bool
 	costs                    *budget
@@ -38,7 +42,9 @@ type Agent struct {
 	turn                     string
 }
 
-func (a *Agent) approve(q string) bool { return a.Tools.Approve != nil && a.Tools.Approve(q) }
+func (a *Agent) approve(q string) bool {
+	return a.Approval != "never" && a.Tools.Approve != nil && a.Tools.Approve(q)
+}
 func (a *Agent) emit(kind string, data Object) error {
 	if a.Team != nil {
 		a.Team.events.Lock()
@@ -93,31 +99,45 @@ func (a *Agent) Compact() error {
 	return a.Save()
 }
 func (a *Agent) system() string {
-	root := Project(a.Tools.Root)
-	docs, cut := Instructions(root, a.Tools.Root, a.Config.DocLimit)
-	if cut {
-		if a.Warning != nil {
-			fmt.Fprintln(a.Warning, "Project instructions truncated to byte budget")
+	if a.header == "" {
+		root := Project(a.Tools.Root)
+		docs, cut := Instructions(root, a.Tools.Root, a.Config.DocLimit)
+		if cut {
+			if a.Warning != nil {
+				fmt.Fprintln(a.Warning, "Project instructions truncated to byte budget")
+			}
+			a.emit("warning", Object{"message": "Project instructions truncated"})
 		}
-		a.emit("warning", Object{"message": "Project instructions truncated"})
+		a.docs = docs
+		a.header = fmt.Sprintf("cwd: %s\nOS: %s/%s\nShell: %s\nGit branch: %s\nSkills available by name via load_skill:\n%s", a.Tools.Root, runtime.GOOS, runtime.GOARCH, tools.ShellName(), branch(root), tools.JSON(Skills(root)))
 	}
-	base := prompts.Base + "\n" + a.Extra + "\nWorkspace " + a.Tools.Root + " (" + a.Tools.Mode + ")\nAdditional directories: " + tools.JSON(a.Tools.Extra) + "\nSkills available by name via load_skill:\n" + tools.JSON(Skills(root)) + a.Thread.goalInstructions()
+	base := prompts.Base + "\n" + a.Extra + "\n" + a.header + "\nSandbox: " + a.Tools.Mode + "\nAdditional directories: " + tools.JSON(a.Tools.Extra) + a.Thread.goalInstructions()
 	if a.Tools.PlanOnly {
 		base += "\nPlan mode. Investigate without edits and propose a plan in your answer."
 	}
-	return base + "\nHandoff notes:\n" + a.Thread.Checkpoint + "\n" + docs
+	return base + "\nHandoff notes:\n" + a.Thread.Checkpoint + "\n" + a.docs
 }
 func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 	// Invalid input must not reach hooks, approval prompts, MCP or file tools.
 	if b.InputError != "" {
 		return "", errors.New(b.InputError)
 	}
-	decision, e := a.Config.Decision(b.Name)
+	if b.Name == "mcp_call" {
+		if _, e := a.authorize(b.Name, b.Input); e != nil {
+			return "", e
+		}
+		if tools.Str(b.Input, "name") == "" {
+			return tools.JSON(a.remoteSpecs), nil
+		}
+		b.Name = tools.Str(b.Input, "name")
+		if a.remote[b.Name] == nil {
+			return "", fmt.Errorf("unknown MCP tool")
+		}
+		b.Input, _ = b.Input["arguments"].(Object)
+	}
+	approved, e := a.authorize(b.Name, b.Input)
 	if e != nil {
 		return "", e
-	}
-	if decision == "forbidden" || decision != "allow" && !a.approve(decision+" "+b.Name+" "+tools.JSON(b.Input)) {
-		return "", fmt.Errorf("tool denied by %s policy", decision)
 	}
 	if e = a.hook(ctx, "PreToolUse", Object{"name": b.Name, "input": b.Input}); e != nil {
 		return "", e
@@ -145,7 +165,10 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 		data, e = r.rpc(ctx, "tools/call", Object{"name": r.name, "arguments": b.Input})
 		result = string(data)
 	default:
-		result, e = a.Tools.Run(ctx, b.Name, b.Input)
+		result, e = a.Tools.RunWithPolicy(ctx, b.Name, b.Input, a.Approval, approved)
+		if b.Name == "update_plan" && e == nil {
+			e = a.emit("plan.updated", Object{"plan": a.Tools.Plan, "explanation": a.Tools.Explanation})
+		}
 	}
 	post := Object{"name": b.Name, "result": result}
 	if e != nil {
@@ -191,17 +214,13 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 	if err = a.hook(ctx, "UserPromptSubmit", Object{"prompt": prompt}); err != nil {
 		return
 	}
-	specs := append(a.Tools.Specs(), tools.Spec("load_skill", "Read the full instructions for an available skill.", "name"))
-	if a.Team != nil {
-		specs = append(specs, teamSpecs()...)
-	}
-	rem, e := a.discover(ctx)
+	specs, e := a.specifications(ctx)
 	if e != nil {
 		return "", e
 	}
-	specs = append(specs, rem...)
 	system := a.system()
 	t := a.Thread
+	var turnUsage provider.Usage
 	auto, full := Windows(a.Config.Window)
 	estimate := func() int {
 		return max(t.Context, (len(tools.JSON(t.Messages))+len(system)+len(tools.JSON(specs)))/4)
@@ -230,14 +249,20 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 		if err = a.checkLimit(); err != nil {
 			return
 		}
-		result, e := a.Client.Do(ctx, req)
+		item := rand.Text()
+		if err = a.emit("item.started", Object{"item_id": item, "item": Object{"type": "agent_message"}}); err != nil {
+			return
+		}
+		result, e := a.request(ctx, req)
 		if e != nil {
 			return "", e
 		}
 		if err = a.recordCost(req, result); err != nil {
 			return
 		}
-		item := rand.Text()
+		turnUsage.Input += result.Usage.Input
+		turnUsage.Cached += result.Usage.Cached
+		turnUsage.Output += result.Usage.Output
 		t.Usage[item] = result.Usage
 		t.Context = result.Usage.Input + result.Usage.Output
 		// Never replay an empty assistant message or an orphaned thinking
@@ -279,11 +304,17 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			if err = a.emit("tool.call", Object{"call_id": b.ID, "tool": b.Name, "input": b.Input}); err != nil {
 				return
 			}
+			if b.Name != "apply_patch" && b.Name != "update_plan" {
+				a.progress(b, "")
+			}
 			v, callerr := a.call(ctx, b)
 			if callerr != nil {
 				v = "Tool error: " + callerr.Error()
 			}
 			v = security.Redact(v)
+			if b.Name == "apply_patch" || b.Name == "update_plan" {
+				a.progress(b, v)
+			}
 			if len(v) > 120000 {
 				v = clip(v, 120000) + "\n[truncated, narrow the request]"
 			}
@@ -298,10 +329,14 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 		if len(outputs.Content) == 0 {
 			answer = security.Redact(result.Message.Plain())
 			signal := ""
-			if t.Goal.Status == "active" {
+			if !a.Reviewing && t.Goal.Status == "active" {
 				signal, answer = goalSignal(answer)
 			}
 			a.continueGoal = signal == "continue"
+			var findings []Finding
+			if a.Reviewing && a.Validate == nil {
+				answer, findings = reviewFindings(answer)
+			}
 			if a.Validate != nil && !a.continueGoal {
 				if err = a.Validate(answer); err != nil {
 					return
@@ -316,7 +351,11 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			if err = a.Save(); err != nil {
 				return
 			}
-			err = a.emit("turn.completed", Object{"answer": answer, "usage": t.Total(), "goal": t.Goal, "needs_continuation": a.continueGoal})
+			completed := Object{"answer": answer, "usage": turnUsage, "total_usage": t.Total(), "goal": t.Goal, "needs_continuation": a.continueGoal}
+			if findings != nil {
+				completed["findings"] = findings
+			}
+			err = a.emit("turn.completed", completed)
 			return
 		}
 		t.Messages = append(t.Messages, outputs)
@@ -326,22 +365,13 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 	}
 	return "", fmt.Errorf("turn exceeded 64 model calls")
 }
-func Review(ctx context.Context, t *tools.Tools) string {
-	if _, e := os.Stat(filepath.Join(t.Root, ".git")); e == nil {
-		if git, e := exec.LookPath("git"); e == nil {
-			cmd := exec.CommandContext(ctx, git, "-C", t.Root, "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", ":(exclude).codex-clone/**", ":(exclude).env*")
-			cmd.Env = security.Env()
-			if b, e := cmd.Output(); e == nil && len(b) > 0 {
-				return clip(string(b), 60000)
-			}
-		}
-	}
+func workspaceReview(t *tools.Tools) string {
 	var out strings.Builder
 	filepath.WalkDir(t.Root, func(p string, d os.DirEntry, e error) error {
 		if e != nil {
 			return nil
 		}
-		if _, e = t.Resolve(p); e != nil || d.Name() == ".build" {
+		if _, e = t.Resolve(p); e != nil || d.Name() == ".build" || d.Name() == ".codex" {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

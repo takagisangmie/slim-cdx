@@ -96,6 +96,7 @@ type Request struct {
 	Tools                 []Tool
 }
 type Usage struct {
+	Cached int `json:"cached_input_tokens"`
 	Input  int `json:"input_tokens"`
 	Output int `json:"output_tokens"`
 }
@@ -373,7 +374,10 @@ func (s *stream) add(i int, kind, v string) {
 }
 func (s *stream) usageOf(v any) {
 	u := object(v)
-	s.usage.Input = max(s.usage.Input, num(u["input_tokens"]), num(u["prompt_tokens"]))
+	cached := max(num(u["cached_input_tokens"]), num(u["prompt_cache_hit_tokens"]), num(object(u["input_tokens_details"])["cached_tokens"]), num(object(u["prompt_tokens_details"])["cached_tokens"]), num(u["cache_read_input_tokens"]))
+	s.usage.Cached = max(s.usage.Cached, cached)
+	// Anthropic reports cache reads and writes separately from uncached input.
+	s.usage.Input = max(s.usage.Input, num(u["input_tokens"])+num(u["cache_read_input_tokens"])+num(u["cache_creation_input_tokens"]), num(u["prompt_tokens"]))
 	s.usage.Output = max(s.usage.Output, num(u["output_tokens"]), num(u["completion_tokens"]))
 }
 func (s *stream) item(i int, m Object) {

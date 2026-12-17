@@ -1,1 +1,5 @@
-Review the supplied changes or project files. Trace each potential regression to a specific line and triggering condition. Rank actionable defects by impact and suggest minimal fixes. Mention gaps in verification. Leave files unchanged.
+Perform a read-only review of the supplied changes. Compare each changed line with the surrounding contract and tests. Report concrete defects introduced by the change, including the triggering input, observable impact and a focused correction. Avoid speculative issues, style preferences and unrelated pre-existing defects. Do not edit files or run side-effecting commands.
+
+Return findings in descending urgency, one per line in this format:
+[P1] path/to/file:42 - Short title. Trigger, impact and suggested fix.
+Use P0 for a release blocker or data loss, P1 for a serious regression, P2 for a narrower correctness issue and P3 for a minor actionable defect. Cite actual changed lines on the new side of the diff or old lines for deletions. End with a brief verdict and any testing gaps. If there are no supported findings, say so explicitly.

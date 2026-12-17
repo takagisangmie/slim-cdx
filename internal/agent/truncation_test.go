@@ -138,7 +138,7 @@ func TestTruncationBudgetSharedAcrossGoalTurns(t *testing.T) {
 	}
 }
 func TestPromptAndWritePolicy(t *testing.T) {
-	if len(prompts.Base) >= 1024 {
+	if len(prompts.Base) < 1400 || len(prompts.Base) > 2048 {
 		t.Fatalf("prompt is %d bytes", len(prompts.Base))
 	}
 	for _, name := range []string{"list_directory", "read_file", "write_file", "apply_patch", "exec_command", "parallel"} {

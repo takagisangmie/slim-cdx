@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+func ShellName() string { return filepath.Base(shell("").Path) }
+
 type session struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer
@@ -37,6 +39,12 @@ type Sessions struct {
 	closed bool
 }
 
+func (pool *Sessions) Reset() {
+	pool.Close()
+	pool.mu.Lock()
+	pool.closed = false
+	pool.mu.Unlock()
+}
 func (pool *Sessions) Close() {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()

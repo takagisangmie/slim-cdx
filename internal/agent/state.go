@@ -52,6 +52,7 @@ func (t *Thread) Total() provider.Usage {
 	var v provider.Usage
 	for _, u := range t.Usage {
 		v.Input += u.Input
+		v.Cached += u.Cached
 		v.Output += u.Output
 	}
 	return v
@@ -205,8 +206,8 @@ func Instructions(root, cwd string, budget int) (string, bool) {
 			if e != nil {
 				continue
 			}
-			data, e := os.ReadFile(path)
-			if e != nil || len(strings.TrimSpace(string(data))) == 0 {
+			data, e := preview(path, budget+1)
+			if e != nil || len(strings.TrimSpace(string(data))) == 0 && len(data) <= budget {
 				continue
 			}
 			if len(docs) > 0 {
