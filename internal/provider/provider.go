@@ -20,7 +20,16 @@ const DefaultMaxTokens = 32768
 const MaxTokensReason = "max_tokens"
 
 type Object = map[string]any
+
+// Image bytes are only rendered at the provider boundary. Session JSON,
+// token estimates and event logs receive a short text placeholder.
+type Image struct{ MIME, Data string }
+
+func (im *Image) url() string { return "data:" + im.MIME + ";base64," + im.Data }
+
 type Block struct {
+	Image     *Image `json:"-"`
+	wire      bool
 	Type      string `json:"type"`
 	Text      string `json:"text,omitempty"`
 	Thinking  string `json:"thinking,omitempty"`
@@ -39,6 +48,13 @@ type Block struct {
 func (b Block) MarshalJSON() ([]byte, error) {
 	m := Object{"type": b.Type}
 	switch b.Type {
+	case "image":
+		if b.Image == nil || !b.wire {
+			m["type"] = "text"
+			m["text"] = "[Local image omitted from saved context]"
+		} else {
+			m["source"] = Object{"type": "base64", "media_type": b.Image.MIME, "data": b.Image.Data}
+		}
 	case "text":
 		m["text"] = b.Text
 	case "thinking":
@@ -152,6 +168,19 @@ func anthropicPayload(p Object, r Request) {
 		p["tools"] = tools
 	}
 	messages := slices.Clone(r.Messages)
+	for i, msg := range messages {
+		copied := false
+		for j, block := range msg.Content {
+			if block.Image == nil {
+				continue
+			}
+			if !copied {
+				messages[i].Content = slices.Clone(msg.Content)
+				copied = true
+			}
+			messages[i].Content[j].wire = true
+		}
+	}
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role != "user" {
 			continue
@@ -170,6 +199,30 @@ func anthropicPayload(p Object, r Request) {
 	p["messages"] = messages
 }
 
+func imageParts(m Message, responses bool) []Object {
+	if !slices.ContainsFunc(m.Content, func(b Block) bool { return b.Image != nil }) {
+		return nil
+	}
+	var parts []Object
+	for _, b := range m.Content {
+		switch {
+		case b.Image != nil:
+			url := b.Image.url()
+			if responses {
+				parts = append(parts, Object{"type": "input_image", "image_url": url})
+			} else {
+				parts = append(parts, Object{"type": "image_url", "image_url": Object{"url": url}})
+			}
+		case b.Type == "text" && b.Text != "":
+			kind := "text"
+			if responses {
+				kind = "input_text"
+			}
+			parts = append(parts, Object{"type": kind, "text": b.Text})
+		}
+	}
+	return parts
+}
 func Payload(kind string, r Request) Object {
 	p := Object{"model": r.Model, "stream": true}
 	limit := r.MaxTokens
@@ -206,6 +259,15 @@ func Payload(kind string, r Request) Object {
 			p["reasoning"] = Object{"effort": r.Effort}
 		}
 		for _, m := range r.Messages {
+			if parts := imageParts(m, true); parts != nil {
+				for _, b := range m.Content {
+					if b.Type == "tool_result" {
+						input = append(input, Object{"type": "function_call_output", "call_id": b.ToolUseID, "output": b.Content})
+					}
+				}
+				input = append(input, Object{"type": "message", "role": m.Role, "content": parts})
+				continue
+			}
 			for _, b := range m.Content {
 				switch b.Type {
 				case "text":
@@ -243,7 +305,11 @@ func Payload(kind string, r Request) Object {
 		if len(calls) > 0 {
 			msg["tool_calls"] = calls
 		}
-		if !results || m.Plain() != "" {
+		parts := imageParts(m, false)
+		if parts != nil {
+			msg["content"] = parts
+		}
+		if !results || m.Plain() != "" || parts != nil {
 			input = append(input, msg)
 		}
 	}
@@ -272,6 +338,7 @@ func (c Client) Do(ctx context.Context, r Request) (Result, error) {
 	if r.MaxTokens < 0 {
 		return zero, errors.New("max_tokens must be a positive integer")
 	}
+	markers := imageMarkers(r.Messages)
 	payload := Payload(c.Provider, r)
 	data, e := json.Marshal(payload)
 	if e != nil {
@@ -299,7 +366,7 @@ func (c Client) Do(ctx context.Context, r Request) (Result, error) {
 		if e == nil {
 			if res.StatusCode/100 == 2 {
 				defer res.Body.Close()
-				return decode(c.Provider, res.Body, c.Delta)
+				return decodeReply(c.Provider, res.Body, c.Delta, markers)
 			}
 			b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 			res.Body.Close()
@@ -311,6 +378,9 @@ func (c Client) Do(ctx context.Context, r Request) (Result, error) {
 					return zero, e
 				}
 				continue
+			}
+			if len(markers) > 0 {
+				b = []byte("image request rejected")
 			}
 			e = fmt.Errorf("provider HTTP %d: %s", res.StatusCode, b)
 			if res.StatusCode != 408 && res.StatusCode != 429 && res.StatusCode < 500 {

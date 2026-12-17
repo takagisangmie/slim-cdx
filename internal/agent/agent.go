@@ -19,6 +19,10 @@ import (
 )
 
 type Agent struct {
+	NextTurnID               string
+	peers                    []*stdioPeer
+	Images                   []provider.Block
+	viewed                   []provider.Block
 	Reviewing                bool
 	Progress                 io.Writer
 	header, docs             string
@@ -143,7 +147,13 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 		return "", e
 	}
 	var result string
+	var viewed provider.Block
 	switch {
+	case b.Name == "view_image":
+		viewed, e = a.Tools.Image(tools.Str(b.Input, "path"))
+		if e == nil {
+			result = "Attached " + viewed.Image.MIME + " image."
+		}
 	case b.Name == "load_skill":
 		e = fmt.Errorf("unknown skill")
 		for _, sk := range Skills(Project(a.Tools.Root)) {
@@ -163,6 +173,9 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 		r := a.remote[b.Name]
 		var data json.RawMessage
 		data, e = r.rpc(ctx, "tools/call", Object{"name": r.name, "arguments": b.Input})
+		if e != nil && r.peer != nil {
+			a.CloseMCP()
+		}
 		result = string(data)
 	default:
 		result, e = a.Tools.RunWithPolicy(ctx, b.Name, b.Input, a.Approval, approved)
@@ -176,6 +189,9 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 	}
 	if err := a.hook(ctx, "PostToolUse", post); err != nil {
 		return "", err
+	}
+	if e == nil && viewed.Image != nil {
+		a.viewed = append(a.viewed, viewed)
 	}
 	return result, e
 }
@@ -191,8 +207,15 @@ func (a *Agent) Turn(ctx context.Context, prompt string) (string, error) {
 }
 
 func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *int) (answer string, err error) {
+	images := a.Images
+	a.Images = nil
+	defer func() { a.viewed = nil }()
 	a.continueGoal = false
-	a.turn = rand.Text()
+	a.turn = a.NextTurnID
+	a.NextTurnID = ""
+	if a.turn == "" {
+		a.turn = rand.Text()
+	}
 	if a.ID == "" {
 		a.ID = "root"
 	}
@@ -231,7 +254,10 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 		}
 		system = a.system()
 	}
-	t.Messages = append(t.Messages, provider.Text("user", prompt))
+	user := provider.Text("user", prompt)
+	user.Content = append(user.Content, images...)
+	t.Messages = append(t.Messages, user)
+	correcting := false
 	for step := 0; step < 64; step++ {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -293,6 +319,9 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			}
 			continue
 		}
+		if correcting && hasCall(result.Message) {
+			return "", fmt.Errorf("output schema correction returned tool calls")
+		}
 		outputs := Message{Role: "user"}
 		for _, b := range result.Message.Content {
 			if b.Type != "tool_use" {
@@ -338,8 +367,16 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 				answer, findings = reviewFindings(answer)
 			}
 			if a.Validate != nil && !a.continueGoal {
-				if err = a.Validate(answer); err != nil {
-					return
+				if problem := a.Validate(answer); problem != nil {
+					if correcting {
+						return "", fmt.Errorf("output schema validation failed after one correction: %w", problem)
+					}
+					correcting = true
+					if err = a.warn(Object{"code": "schema_retry", "message": "Retrying final JSON: " + problem.Error()}); err != nil {
+						return
+					}
+					t.Messages = append(t.Messages, provider.Text("user", "Correct only the final JSON to satisfy the supplied schema. Return JSON alone, without tool calls. Validation: "+problem.Error()))
+					continue
 				}
 			}
 			if err = a.hook(ctx, "Stop", Object{"answer": answer}); err != nil {
@@ -358,6 +395,8 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			err = a.emit("turn.completed", completed)
 			return
 		}
+		outputs.Content = append(outputs.Content, a.viewed...)
+		a.viewed = nil
 		t.Messages = append(t.Messages, outputs)
 		if err = a.Save(); err != nil {
 			return

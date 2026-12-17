@@ -84,7 +84,7 @@ func locate(src, want []string, start int, eof bool) int {
 	}
 	return -1
 }
-func edit(data string, body []string, first int) (string, error) {
+func edit(data string, body []string, first int, diff *strings.Builder) (string, error) {
 	sep := "\n"
 	if strings.Contains(data, "\r\n") {
 		sep = "\r\n"
@@ -149,9 +149,19 @@ func edit(data string, body []string, first int) (string, error) {
 		out = append(out, lines[cursor:n]...)
 		// A fuzzy match must not rewrite unrelated whitespace in context lines.
 		pos := n
+		newStart := len(out)
+		var hunk strings.Builder
 		for _, l := range body[start:i] {
 			if l == "" {
 				l = " "
+			}
+			if diff != nil && l[0] != '*' {
+				if l[0] == '+' {
+					hunk.WriteString(l + "\n")
+				} else {
+					hunk.WriteByte(l[0])
+					hunk.WriteString(lines[pos] + "\n")
+				}
 			}
 			switch l[0] {
 			case ' ':
@@ -162,6 +172,10 @@ func edit(data string, body []string, first int) (string, error) {
 			case '+':
 				out = append(out, l[1:])
 			}
+		}
+		if diff != nil {
+			oldN, newN := len(before), len(out)-newStart
+			fmt.Fprintf(diff, "@@ -%d,%d +%d,%d @@\n%s", n+min(oldN, 1), oldN, newStart+min(newN, 1), newN, hunk.String())
 		}
 		cursor = n + len(before)
 	}
@@ -185,6 +199,10 @@ func (t *Tools) Patch(raw string) (string, error) {
 
 	var writes []replacement
 	var log strings.Builder
+	var diff *strings.Builder
+	if t.ShowDiff != nil {
+		diff = &strings.Builder{}
+	}
 	used := map[string]bool{}
 	check := func(p string) (string, error) {
 		f, e := t.Resolve(p)
@@ -210,6 +228,19 @@ func (t *Tools) Patch(raw string) (string, error) {
 			return "", e
 		}
 		w := replacement{path: f}
+		if diff != nil {
+			from, to := "a/"+op.path, "b/"+op.path
+			if op.kind == "Add" {
+				from = "/dev/null"
+			}
+			if op.kind == "Delete" {
+				to = "/dev/null"
+			}
+			if op.to != "" {
+				to = "b/" + op.to
+			}
+			fmt.Fprintf(diff, "--- %s\n+++ %s\n", from, to)
+		}
 		if op.kind == "Add" {
 			if _, e = os.Lstat(f); !os.IsNotExist(e) {
 				return "", fmt.Errorf("file exists or inaccessible: %s", op.path)
@@ -242,7 +273,7 @@ func (t *Tools) Patch(raw string) (string, error) {
 			} else {
 				w.new = w.old
 				if len(op.body) > 0 {
-					v, e := edit(string(w.old), op.body, op.line)
+					v, e := edit(string(w.old), op.body, op.line, diff)
 					if e != nil {
 						return "", fmt.Errorf("%s: %w", op.path, e)
 					}
@@ -276,6 +307,22 @@ func (t *Tools) Patch(raw string) (string, error) {
 				minus++
 			}
 		}
+		if diff != nil {
+			switch op.kind {
+			case "Add":
+				fmt.Fprintf(diff, "@@ -0,0 +1,%d @@\n", plus)
+				for _, l := range op.body {
+					diff.WriteString(l + "\n")
+				}
+			case "Delete":
+				fmt.Fprintf(diff, "@@ -1,%d +0,0 @@\n", minus)
+				if minus > 0 {
+					for line := range strings.SplitSeq(strings.TrimSuffix(string(w.old), "\n"), "\n") {
+						diff.WriteString("-" + strings.TrimSuffix(line, "\r") + "\n")
+					}
+				}
+			}
+		}
 		name := op.path
 		if op.to != "" {
 			name += " -> " + op.to
@@ -294,6 +341,9 @@ func (t *Tools) Patch(raw string) (string, error) {
 	}
 	for _, w := range writes {
 		t.record(w)
+	}
+	if diff != nil {
+		t.ShowDiff(diff.String())
 	}
 	return log.String(), nil
 }

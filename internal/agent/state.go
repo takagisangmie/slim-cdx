@@ -44,6 +44,14 @@ func (t *Thread) Fork() *Thread {
 	b, _ := json.Marshal(t)
 	var v Thread
 	json.Unmarshal(b, &v)
+	// In-memory forks and rewind points can share immutable image payloads.
+	for i, m := range t.Messages {
+		for j, b := range m.Content {
+			if b.Image != nil {
+				v.Messages[i].Content[j] = b
+			}
+		}
+	}
 	v.Parent = t.ID
 	v.ID = rand.Text()
 	return &v

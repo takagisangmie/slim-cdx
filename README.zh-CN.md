@@ -2,14 +2,14 @@
 
 [英文版](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.178.0-slim.3`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
+**`slim-cdx`（`0.178.0-slim.4`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
 
-Windows 版为 **11.33 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.69–7.35 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
+Windows 版为 **11.56 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.88–7.58 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
 
 > 同系列的三个项目
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.4`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.4`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.3`，6.7–11.3 MiB —— 零遥测 · 三种模型协议和多文件补丁）
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.5`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.5`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.4`，6.9–11.6 MiB —— 零遥测 · 三种模型协议和多文件补丁）
 
 ---
 
@@ -26,7 +26,7 @@ Windows 版为 **11.33 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余�
   - `doctor` 显示当前搜索引擎与缓存目录（Windows 为 `%LOCALAPPDATA%`，Linux 为 `$XDG_CACHE_HOME` 或 `~/.cache`，macOS 为 `~/Library/Caches`）。设置 `CODEX_DISABLE_EMBEDDED_RG=1` 可强制使用纯 Go 搜索。
 - **核心编码助手（对齐 `0.178.0` 架构）**
   - **线程、轮次与事件项** 持久化（`exec`、`review`、`resume --last`、`fork`、`threads list`、`--json`、`-o`、`--output-schema`、`--ephemeral`、`--worktree`/`-w`）。
-  - **`apply_patch`** 自由格式补丁引擎（增/删/改/移与 `@@` 上下文匹配）、**`exec_command` + `write_stdin`** 持久命令会话与长输出落盘、**`update_plan`**、**`request_user_input`**、**`spawn_agent`**（`default`/`explorer`/`worker`/`awaiter`）、**`AGENTS.override.md` → `AGENTS.md`** 树形优先级（32 KB 预算）、**90%/95%** 上下文检查点压缩、**按最严格的规则执行**（`allow < prompt < prompt-user < forbidden`）、**技能（`SKILL.md`）**、**钩子**（命令 + HTTP）与 **HTTP MCP**。
+  - **`apply_patch`** 自由格式补丁引擎（增/删/改/移与 `@@` 上下文匹配）、**`exec_command` + `write_stdin`** 持久命令会话与长输出落盘、**`update_plan`**、**`request_user_input`**、**`spawn_agent`**（`default`/`explorer`/`worker`/`awaiter`）、**`AGENTS.override.md` → `AGENTS.md`** 树形优先级（32 KB 预算）、**90%/95%** 上下文检查点压缩、**按最严格的规则执行**（`allow < prompt < prompt-user < forbidden`）、**技能（`SKILL.md`）**、**钩子**（命令 + HTTP）与 **HTTP + stdio MCP**。
 
 ---
 
@@ -39,7 +39,7 @@ Windows 版为 **11.33 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余�
 3. 指定 `--profile NAME` 后，依次应用用户和项目文件中的 `[profiles.NAME]`。
 4. 按顺序应用多次 `-c key=value`，再应用 `--model` 等专用命令行参数。
 
-`CODEX_MAX_TOKENS` 优先于文件默认值，显式的 `-c max_tokens=...` 和 `--max-tokens N` 又优先于该环境变量。内置解析器支持下方所示的 TOML 子集，包括带引号的字符串、整数、注释、点号路径和多行数组。`model_provider` 可选 `responses`、`openai`（聊天补全）或 `anthropic`。MCP 服务使用 HTTP 地址。请只在可信项目中加载本地配置。
+`CODEX_MAX_TOKENS` 优先于文件默认值，显式的 `-c max_tokens=...` 和 `--max-tokens N` 又优先于该环境变量。内置解析器支持下方所示的 TOML 子集，包括带引号的字符串、整数、注释、点号路径和多行数组。`model_provider` 可选 `responses`、`openai`（聊天补全）或 `anthropic`。MCP 支持 HTTP 和本地标准输入输出传输。请只在可信项目中加载本地配置。
 
 ```toml
 model_provider = "openai"
@@ -70,6 +70,53 @@ forbidden = [["git", "push"]]
 ```
 
 会话启动时记录当前目录、操作系统、命令解释器、分支和技能目录。从仓库根目录到工作目录，每层优先使用非空的 `AGENTS.override.md`，其次使用 `AGENTS.md`。总字节预算不足时优先保留更深层的指令。读取时拒绝符号链接路径。若要重新加载修改后的指令，请开启新会话。
+
+## 图片、本地 MCP 与公开网页
+
+```powershell
+.\slim-cdx.exe exec -i before.png --image after.webp '比较两个界面的布局'
+.\slim-cdx.exe mcp add docs https://example.org/mcp
+.\slim-cdx.exe mcp add local my-mcp-server --stdio
+.\slim-cdx.exe mcp list
+.\slim-cdx.exe mcp remove local
+```
+
+可重复使用 `-i` 或 `--image` 添加多张本地图片，交互模式下可直接输入 `@screenshots/cart.png`。模型还可在执行过程中通过 `view_image` 查看图片。文件访问受工作区和额外目录规则约束。每个文件须具有 PNG、JPEG、GIF 或 WebP 格式签名，且不超过 5 MiB。请使用具备视觉能力的模型。图片数据会发送给所配置的服务。事件与线程快照不保存图片原始数据，从磁盘恢复会话后需要重新附加。
+
+可在 `config.toml` 中为每个 MCP 服务配置 HTTP 地址 `url` 或本地命令 `command`。命令参数直接传给可执行文件。环境变量既可使用行内表 `env`，也可使用独立的 `[mcp_servers.local.env]` 配置段。
+
+```toml
+[mcp_servers.local]
+command = "my-mcp-server"
+args = ["--stdio"]
+env = { LOG_LEVEL = "warn" }
+framing = "auto"
+```
+
+本地 MCP 服务以当前系统用户的权限运行，请只配置可信的程序和参数。工作区模式会在启动前询问，只读和计划模式会跳过本地服务。非交互客户端无法确认待审批的请求。完整访问模式仍会检查前缀规则。`mcp add` 与 `mcp remove` 修改原有工作区配置，TOML 中定义的条目应在对应文件中修改。
+
+客户端依次发送 `initialize` 和 `notifications/initialized`，通过 `tools/list` 发现工具，再复用同一进程执行 `tools/call`。自动模式先使用换行 JSON，若遇到文件结束或三秒探测超时，则重启服务并尝试 `Content-Length` 帧。启动较慢的换行服务可选 `framing = "jsonl"`，仅支持帧头的服务可选 `"content-length"`。单次调用超时为 30 秒。超时、中断或会话退出时会回收本地进程树。
+
+`fetch_url` 默认关闭。可用 `-c allow_fetch_url=true`、同名 TOML 顶层配置或完整访问模式开启，计划模式始终禁用。只支持公开的 HTTP(S) 地址。客户端逐次检查重定向，拒绝私有及特殊地址段，拒绝同时包含公网和私网地址的解析结果，直接连接已验证的地址。读取时间上限为 20 秒，最多读取 1 MiB，移除网页脚本和样式后返回最多 32,000 字节的文本。获取的网页内容会提交给配置的模型。
+
+## 应用服务器与终端
+
+运行 `slim-cdx app-server` 后，可经标准输入和输出逐行交换 JSON-RPC 2.0 对象。请依次发送以下请求，将 `THREAD_ID` 和 `TURN_ID` 替换为启动请求返回的实际编号，仅在任务运行期间发送中断。
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"thread/start","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"thread/list","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"turn/start","params":{"threadId":"THREAD_ID","input":[{"type":"text","text":"检查测试用例"}]}}
+{"jsonrpc":"2.0","id":5,"method":"turn/interrupt","params":{"threadId":"THREAD_ID","turnId":"TURN_ID"}}
+{"jsonrpc":"2.0","id":6,"method":"shutdown"}
+```
+
+此轻量协议子集一次处理一个活跃轮次，线程需由当前服务器启动。除 `--ephemeral` 模式外，`thread/list` 还会显示已保存的线程编号。通知包括 `item/started`、`item/completed` 和 `turn/completed`。最终状态为 `completed`、`failed` 或 `interrupted`。中断后可继续发送新请求。服务器沿用命令行指定的工作区、沙箱和审批策略。
+
+交互模式下按 Ctrl+C 可取消当前模型请求或命令并返回提示符。兼容终端内的补丁和 `/diff` 用绿色表示新增、红色表示删除、青色表示修改块标题。计划步骤显示 ✔、▶ 和 ○。重定向输出、设置 `NO_COLOR` 或使用 `--json` 时关闭 ANSI 样式。
+
+使用 `exec --output-schema JSON或路径` 时，若最终答复未通过校验，助手会发起一次针对性的纠错请求。再次失败时返回非零退出码，不写入最终输出文件。使用 `--json` 时可检查 `schema_retry` 告警和轮次结束事件。
 
 ## 审批、编辑与交互
 
@@ -103,7 +150,7 @@ forbidden = [["git", "push"]]
 
 默认审查相对 HEAD 的变更和可读的未跟踪文本文件。指定分支时，将工作区与共同祖先比较。指定提交时，检查该次提交。空差异会在本地直接结束。没有 Git 时，默认审查从工作区抽取可访问的文本，指定版本则需要 Git。审查仅使用只读工具，要求按 P0 至 P3 的优先级报告具体问题。符合 `[P1] src/cart.js:42 - 金额计算有误` 格式的发现会进入 `turn.completed` 的 `findings` 数组，包含优先级、路径、行号与说明。
 
-`--json` 输出 `thread.started`、`turn.started`、配对的 `item.started` 与 `item.completed`，以及 `turn.completed` 或 `turn.failed`。单轮 `usage` 包含 `input_tokens`、`cached_input_tokens` 和 `output_tokens`，`total_usage` 记录线程累计值。`plan.updated` 提供计划说明和步骤。默认有 15 个工具。MCP 工具较多或定义较大时，借助 `mcp_call` 按需列出和调用，保证首轮最多 16 个工具，序列化工具定义不超过 4,500 字节。
+`--json` 输出 `thread.started`、`turn.started`、配对的 `item.started` 与 `item.completed`，以及 `turn.completed` 或 `turn.failed`。单轮 `usage` 包含 `input_tokens`、`cached_input_tokens` 和 `output_tokens`，`total_usage` 记录线程累计值。`plan.updated` 提供计划说明和步骤。默认有 16 个工具。MCP 工具较多或定义较大时，借助 `mcp_call` 按需列出和调用，保证首轮最多 18 个工具，序列化工具定义不超过 4,800 字节。
 
 ## 输出上限与截断恢复
 
@@ -171,13 +218,13 @@ printf '新增约束' | slim-cdx exec fork --last '尝试另一种方案'
 
 前往 [发布页](https://github.com/takagisangmie/slim-cdx/releases) 下载对应平台单文件及 `SHA256SUMS.txt`。
 
-| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.3`） |
+| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.4`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.33 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.78 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.35 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.21 MiB |
-| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.69 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.56 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 7.00 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.58 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.43 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.88 MiB |
 
 ### macOS 与 Linux
 
@@ -244,5 +291,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.3` 对应上游 `0.178.0`）。
+- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.4` 对应上游 `0.178.0`）。
 - **免责声明**　本项目是供研究与本地使用的独立洁净室实现，**与 OpenAI 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 随附组件见[第三方声明](THIRD_PARTY_NOTICES.md)。

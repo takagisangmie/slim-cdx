@@ -24,23 +24,25 @@ type Hook struct {
 	URL     string `json:"url,omitempty"`
 }
 type Config struct {
-	Model         string              `json:"model,omitempty"`
-	ModelProvider string              `json:"model_provider,omitempty"`
-	Approval      string              `json:"approval_policy,omitempty"`
-	Sandbox       string              `json:"sandbox_mode,omitempty"`
-	MaxTokens     int                 `json:"max_tokens,omitempty"`
-	Prefixes      []Prefix            `json:"-"`
-	MaxGoalTurns  int                 `json:"max_goal_turns,omitempty"`
-	MonthlyLimit  float64             `json:"monthly_spending_limit_usd,omitempty"`
-	SessionLimit  float64             `json:"session_spending_limit_usd,omitempty"`
-	InputPrice    float64             `json:"input_usd_per_million,omitempty"`
-	OutputPrice   float64             `json:"output_usd_per_million,omitempty"`
-	Window        int                 `json:"context_window,omitempty"`
-	DocLimit      int                 `json:"project_doc_max_bytes,omitempty"`
-	Hooks         map[string][]Hook   `json:"hooks,omitempty"`
-	Servers       map[string]string   `json:"mcp,omitempty"`
-	Rules         map[string][]string `json:"rules,omitempty"`
-	Managed       map[string][]string `json:"managed_rules,omitempty"`
+	AllowFetch    bool                   `json:"allow_fetch_url,omitempty"`
+	Stdio         map[string]StdioConfig `json:"mcp_stdio,omitempty"`
+	Model         string                 `json:"model,omitempty"`
+	ModelProvider string                 `json:"model_provider,omitempty"`
+	Approval      string                 `json:"approval_policy,omitempty"`
+	Sandbox       string                 `json:"sandbox_mode,omitempty"`
+	MaxTokens     int                    `json:"max_tokens,omitempty"`
+	Prefixes      []Prefix               `json:"-"`
+	MaxGoalTurns  int                    `json:"max_goal_turns,omitempty"`
+	MonthlyLimit  float64                `json:"monthly_spending_limit_usd,omitempty"`
+	SessionLimit  float64                `json:"session_spending_limit_usd,omitempty"`
+	InputPrice    float64                `json:"input_usd_per_million,omitempty"`
+	OutputPrice   float64                `json:"output_usd_per_million,omitempty"`
+	Window        int                    `json:"context_window,omitempty"`
+	DocLimit      int                    `json:"project_doc_max_bytes,omitempty"`
+	Hooks         map[string][]Hook      `json:"hooks,omitempty"`
+	Servers       map[string]string      `json:"mcp,omitempty"`
+	Rules         map[string][]string    `json:"rules,omitempty"`
+	Managed       map[string][]string    `json:"managed_rules,omitempty"`
 }
 
 func ReadLegacy(root string) (Config, error) {
@@ -60,6 +62,9 @@ func ReadLegacy(root string) (Config, error) {
 	}
 	if c.MonthlyLimit < 0 || c.SessionLimit < 0 || c.InputPrice < 0 || c.OutputPrice < 0 || c.MaxGoalTurns < 0 {
 		return c, fmt.Errorf("limits and prices must be non-negative")
+	}
+	if c.Stdio == nil {
+		c.Stdio = map[string]StdioConfig{}
 	}
 	if c.Servers == nil {
 		c.Servers = map[string]string{}
@@ -192,9 +197,15 @@ func (a *Agent) hook(ctx context.Context, event string, payload Object) error {
 	return nil
 }
 
-type remote struct{ url, session, name string }
+type remote struct {
+	url, session, name string
+	peer               *stdioPeer
+}
 
 func (r *remote) rpc(ctx context.Context, method string, params Object) (json.RawMessage, error) {
+	if r.peer != nil {
+		return r.peer.rpc(ctx, method, params)
+	}
 	v := Object{"jsonrpc": "2.0", "method": method, "params": params}
 	if method != "notifications/initialized" {
 		v["id"] = 1
@@ -224,9 +235,20 @@ func (r *remote) rpc(ctx context.Context, method string, params Object) (json.Ra
 func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 	a.remote = map[string]*remote{}
 	var all []provider.Tool
-	for server, url := range a.Config.Servers {
-		r := remote{url: url}
-		if _, e := r.rpc(ctx, "initialize", Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.3"}}); e != nil {
+	servers := a.Config.ServerList()
+	for server := range servers {
+		init := Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.4"}}
+		r := remote{url: a.Config.Servers[server]}
+		if local, ok := a.Config.Stdio[server]; ok {
+			if a.Tools.Mode == "read-only" || a.Tools.PlanOnly {
+				continue
+			}
+			var e error
+			r, e = a.connect(ctx, local, init)
+			if e != nil {
+				return nil, fmt.Errorf("MCP %s: %w", server, e)
+			}
+		} else if _, e := r.rpc(ctx, "initialize", init); e != nil {
 			return nil, e
 		}
 		if _, e := r.rpc(ctx, "notifications/initialized", Object{}); e != nil {

@@ -161,6 +161,7 @@ func (a *Agent) spawn(in Object) (string, error) {
 	m := &member{ID: id, Parent: a.ID, Role: role, Root: root, Status: "running", inbox: make(chan string, 16), cancel: stop}
 	child := &Agent{costs: a.budget(), Approval: "never", Events: a.Events, Warning: a.Warning, life: c, ID: id, Thread: NewThread(), Config: a.Config, Client: a.Client, Model: a.Model, Effort: a.Effort, Tools: &tools.Tools{Root: root, Mode: mode, PlanOnly: a.Tools.PlanOnly}, Team: g, Ephemeral: a.Ephemeral, Extra: roles[role], depth: a.depth + 1}
 	child.Client.Delta = nil
+	child.Tools.AllowFetch = a.Tools.AllowFetch
 	if fork == "all" {
 		child.Thread = a.Thread.Fork()
 		child.Thread.Goal = Goal{}
@@ -186,6 +187,7 @@ func (a *Agent) spawn(in Object) (string, error) {
 	go func() {
 		defer g.wg.Done()
 		defer child.Tools.Sessions.Close()
+		defer child.CloseMCP()
 		for {
 			result, e := child.Turn(c, message)
 			g.Lock()

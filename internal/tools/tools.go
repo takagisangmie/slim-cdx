@@ -19,6 +19,8 @@ import (
 
 type Object = provider.Object
 type Tools struct {
+	ShowDiff    func(string)
+	AllowFetch  bool
 	Tracking    Changes
 	Root, Mode  string
 	Extra       []string
@@ -68,15 +70,19 @@ func Spec(name, description, fields string) provider.Tool {
 }
 func (t *Tools) Specs() []provider.Tool {
 	desc := []provider.Tool{
-		Spec("read_file", "Read numbered lines (offset starts at 1).", "path offset?:integer limit?:integer"),
-		Spec("list_directory", "List entries at a path.", "path? offset?:integer limit?:integer"),
-		Spec("search_files", "Search by regex.", "pattern path? glob? limit?:integer offset?:integer"),
+		Spec("view_image", "Inspect image.", "path"),
+		Spec("read_file", "Read lines from 1.", "path offset?:integer limit?:integer"),
+		Spec("list_directory", "List entries.", "path? offset?:integer limit?:integer"),
+		Spec("search_files", "Regex search.", "pattern path? glob? limit?:integer offset?:integer"),
 		Spec("exec_command", "Run "+shellDescription+". Poll session_id with write_stdin.", "cmd workdir? sandbox_permissions? yield_time_ms?:integer max_output_tokens?:integer"),
-		Spec("write_stdin", "Write to a session or poll with empty chars.", "session_id:integer chars? yield_time_ms?:integer max_output_tokens?:integer"),
-		Spec("update_plan", "Set plan, an array of {step,status} with pending, in_progress or completed.", "plan:array explanation?"),
-		Spec("request_user_input", "Ask questions as {id,question,options:[{label,description}]} objects.", "questions:array")}
+		Spec("write_stdin", "Send input or poll.", "session_id:integer chars? yield_time_ms?:integer max_output_tokens?:integer"),
+		Spec("update_plan", "{step,status}: pending, in_progress, completed.", "plan:array explanation?"),
+		Spec("request_user_input", "Ask {id,question,options:[{label}]}.", "questions:array")}
 	if t.Mode != "read-only" && !t.PlanOnly {
-		desc = append(desc, Spec("write_file", "Create or replace a whole file.", "path content"), Spec("apply_patch", "*** Begin Patch, *** Add/Delete/Update File: path, optional *** Move to: path, @@ hunks (space/-/+), *** End Patch.", "patch"))
+		desc = append(desc, Spec("write_file", "Write whole file.", "path content"), Spec("apply_patch", "*** Begin Patch, *** Add/Delete/Update File: path, optional *** Move to: path, @@ hunks (space/-/+), *** End Patch.", "patch"))
+	}
+	if t.canFetch() {
+		desc = append(desc, Spec("fetch_url", "Read public URL.", "url"))
 	}
 	return desc
 }
@@ -315,6 +321,8 @@ func (t *Tools) RunWithPolicy(ctx context.Context, name string, a Object, approv
 	}
 	off, lim := page(a)
 	switch name {
+	case "fetch_url":
+		return t.Fetch(ctx, Str(a, "url"))
 	case "write_file":
 		if t.Mode == "read-only" || t.PlanOnly {
 			return "", fmt.Errorf("file writes disabled")

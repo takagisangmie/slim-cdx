@@ -49,7 +49,14 @@ func (c Config) estimate(req provider.Request, r provider.Result) float64 {
 	}
 	u := r.Usage
 	if u.Input <= 0 && u.Output <= 0 {
-		u.Input = (len(tools.JSON(provider.Payload("responses", req))) + 3) / 4
+		u.Input = (len(req.System) + len(tools.JSON(req.Messages)) + len(tools.JSON(req.Tools)) + 3) / 4
+		for _, m := range req.Messages {
+			for _, block := range m.Content {
+				if block.Image != nil {
+					u.Input += 1024
+				}
+			}
+		}
 		u.Output = (len(tools.JSON(r.Message)) + 3) / 4
 	}
 	return (float64(max(0, u.Input))*input + float64(max(0, u.Output))*output) / 1e6

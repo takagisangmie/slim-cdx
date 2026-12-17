@@ -20,12 +20,14 @@ import (
 	"strings"
 )
 
-const version = "0.178.0-slim.3"
+const version = "0.178.0-slim.4"
 
 var help = "slim-cdx " + version + `
   exec|review [flags] [prompt]    prompt also accepted via stdin or -p
   [exec] resume|fork [--last|THREAD_ID] [prompt]    threads list
   review [--uncommitted | --base BRANCH | --commit SHA] [focus]
+  -i, --image PATH  attach a local image (repeatable, 5 MiB each)
+  app-server        JSON-RPC 2.0 over stdin/stdout
   --profile NAME  -c key=value (repeat for additional settings)
   --goal OBJECTIVE --max-turns N --effort LEVEL
   --max-tokens N    output limit (CODEX_MAX_TOKENS, default ` + strconv.Itoa(provider.DefaultMaxTokens) + `)
@@ -41,6 +43,7 @@ var help = "slim-cdx " + version + `
 No arguments starts the interactive terminal. /exit quits.`
 
 type options struct {
+	images                                               []string
 	profile, base, commit                                string
 	overrides                                            []string
 	maxTokens                                            int
@@ -57,12 +60,16 @@ func parse(args []string) (options, error) {
 	var tokens string
 	flags := map[string]*string{"--profile": &v.profile, "--base": &v.base, "--commit": &v.commit, "--max-tokens": &tokens, "--goal": &v.goal, "--max-turns": &v.turns, "--provider": &v.auth.Provider, "--api-key": &v.auth.Key, "--base-url": &v.auth.Base, "--model": &v.auth.Model, "--worktree": &v.root, "-w": &v.root, "--sandbox": &v.mode, "--ask-for-approval": &v.approval, "-o": &v.output, "--output-schema": &v.schema, "-p": &v.prompt, "--effort": &v.effort}
 	for i := 0; i < len(args); i++ {
+		if len(v.args) == 4 && v.args[0] == "mcp" && v.args[1] == "add" {
+			v.args = append(v.args, args[i:]...)
+			break
+		}
 		k, s, has := strings.Cut(args[i], "=")
 		if k == "--" {
 			v.args = append(v.args, args[i+1:]...)
 			break
 		}
-		if dest := flags[k]; dest != nil || k == "--add-dir" || k == "-c" {
+		if dest := flags[k]; dest != nil || k == "--add-dir" || k == "-c" || k == "-i" || k == "--image" {
 			v.explicit[k] = true
 			if !has {
 				i++
@@ -74,7 +81,9 @@ func parse(args []string) (options, error) {
 			if k == "--api-key" {
 				security.Register(s)
 			}
-			if k == "-c" {
+			if k == "-i" || k == "--image" {
+				v.images = append(v.images, s)
+			} else if k == "-c" {
 				v.overrides = append(v.overrides, s)
 			} else if dest == nil {
 				v.extra = append(v.extra, s)
@@ -204,9 +213,7 @@ func directory(s string) (string, error) {
 }
 func printJSON(v any) { fmt.Println(security.Redact(tools.JSON(v))) }
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	e := run(ctx, os.Args[1:])
-	stop()
+	e := run(context.Background(), os.Args[1:])
 	if e != nil {
 		fmt.Fprintln(os.Stderr, security.Redact(e.Error()))
 		os.Exit(1)
@@ -276,6 +283,12 @@ func run(ctx context.Context, args []string) error {
 		if cmd == "fork" {
 			thread = thread.Fork()
 		}
+	}
+	interactive := cmd == "repl" || cmd == "resume" && !nested && len(rest) == 0 && v.prompt == "" && v.goal == ""
+	if !interactive {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
 	}
 	t := &tools.Tools{Root: root, Mode: v.mode}
 	defer t.Sessions.Close()
@@ -356,12 +369,16 @@ func run(ctx context.Context, args []string) error {
 		}
 		runtimeConfig.MaxGoalTurns = n
 	}
+	t.AllowFetch = runtimeConfig.AllowFetch
 	a := &agent.Agent{Tools: t, Approval: v.approval, Config: runtimeConfig, Team: agent.NewTeam(ctx), Thread: thread, Ephemeral: v.ephemeral, Model: auth.Model, Effort: v.effort, Warning: os.Stderr, Client: provider.Client{MaxTokens: v.maxTokens, Provider: auth.Provider, BaseURL: auth.Base, Key: auth.Key}}
 	defer func() { a.Team.Close() }()
+	defer a.CloseMCP()
 	if v.events {
 		a.Events = os.Stdout
 	}
 	switch cmd {
+	case "app-server":
+		return serve(ctx, input, os.Stdout, a)
 	case "doctor":
 		rg, embedded := overlay.SearchBinary()
 		printJSON(agent.Object{"version": version, "workspace": root, "auth": auth.Status(), "embedded_rg": embedded, "cache_dir": overlay.CacheDir(), "rg_path": rg, "sandbox": t.Mode, "approval": v.approval, "max_tokens": v.maxTokens, "project_doc_max_bytes": cfg.DocLimit})
@@ -371,24 +388,41 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "mcp":
 		if len(rest) == 0 {
-			return errors.New("mcp add NAME URL | list | remove NAME")
+			return errors.New("mcp add NAME URL|COMMAND [ARGS...] | list | remove NAME")
 		}
 		switch {
 		case rest[0] == "list":
-			printJSON(cfg.Servers)
+			printJSON(cfg.ServerList())
 			return nil
-		case rest[0] == "add" && len(rest) == 3:
+		case rest[0] == "add" && len(rest) >= 3:
 			cfg, e = agent.ReadLegacy(root)
 			if e != nil {
 				return e
 			}
-			cfg.Servers[rest[1]] = rest[2]
+			name, target := rest[1], rest[2]
+			if name == "" || target == "" {
+				return errors.New("MCP name and target required")
+			}
+			if strings.HasPrefix(strings.ToLower(target), "https://") || strings.HasPrefix(strings.ToLower(target), "http://") {
+				if len(rest) != 3 {
+					return errors.New("URL servers do not accept command arguments")
+				}
+				delete(cfg.Stdio, name)
+				cfg.Servers[name] = target
+			} else {
+				if strings.Contains(target, "://") {
+					return errors.New("expected HTTP(S) URL or command")
+				}
+				delete(cfg.Servers, name)
+				cfg.Stdio[name] = agent.StdioConfig{Command: target, Args: rest[3:]}
+			}
 		case rest[0] == "remove" && len(rest) == 2:
 			cfg, e = agent.ReadLegacy(root)
 			if e != nil {
 				return e
 			}
 			delete(cfg.Servers, rest[1])
+			delete(cfg.Stdio, rest[1])
 		default:
 			return errors.New("invalid mcp arguments")
 		}
@@ -438,6 +472,13 @@ func run(ctx context.Context, args []string) error {
 			t.Approve = func(q string) bool { s, e := ask(q + " [y/N]"); return e == nil && (s == "y" || s == "yes") }
 		}
 	}
+	for _, path := range v.images {
+		block, err := t.Image(path)
+		if err != nil {
+			return err
+		}
+		a.Images = append(a.Images, block)
+	}
 	if cmd == "repl" {
 		return repl(ctx, a, auth, paths[0], ask)
 	}
@@ -466,6 +507,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		emptyReview = strings.TrimSpace(diff) == ""
 		prompt += "\nReview these changes:\n" + diff
+	}
+	if prompt == "" && len(a.Images) > 0 {
+		prompt = "Inspect the attached images."
 	}
 	if prompt == "" {
 		return errors.New("prompt required")
@@ -516,13 +560,19 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 	if !v.events {
-		fmt.Println(answer)
+		fmt.Println(plain(answer))
 	}
 	return nil
 }
 func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, ask func(string) (string, error)) error {
+	color, restore := terminalColor(os.Stdout, a.Events != nil)
+	defer restore()
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
 	if a.Events == nil {
-		a.Progress = os.Stdout
+		a.Progress = plainWriter{os.Stdout}
+		a.Tools.ShowDiff = func(s string) { fmt.Print(renderDiff(security.Redact(s), color)) }
 	}
 	var checkpoints history
 	report := func(e error) {
@@ -537,6 +587,12 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 		}
 		if e != nil {
 			return e
+		}
+		// Discard signals received at the idle prompt, before starting work.
+		select {
+		case <-interrupts:
+			continue
+		default:
 		}
 		k, value, _ := strings.Cut(line, " ")
 		value = strings.TrimSpace(value)
@@ -557,13 +613,14 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 					report(e)
 					continue
 				}
+				a.CloseMCP()
 				a.Tools.Sessions.Reset()
 				a.Tools.Mode, a.Approval = v.mode, v.approval
 				report(a.Save())
 			}
 			printJSON(agent.Object{"sandbox": a.Tools.Mode, "approval": a.Approval})
 		case "/mcp":
-			printJSON(a.Config.Servers)
+			printJSON(a.Config.ServerList())
 		case "/cost":
 			spending, e := a.Spending()
 			if e != nil {
@@ -580,7 +637,9 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 		case "/rewind":
 			report(checkpoints.rewind(a, value))
 		case "/config":
-			printJSON(a.Config)
+			sanitized := a.Config
+			sanitized.Stdio = nil
+			printJSON(sanitized)
 		case "/status":
 			spending, err := a.Spending()
 			if err != nil {
@@ -630,6 +689,7 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			}
 			fmt.Println(security.Redact(a.Effort))
 		case "/plan":
+			a.CloseMCP()
 			a.Tools.PlanOnly = !a.Tools.PlanOnly
 			fmt.Println("Plan mode", a.Tools.PlanOnly)
 		case "/compact":
@@ -638,13 +698,18 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			}
 			fmt.Println("Checkpoint saved")
 		case "/diff":
-			diff, err := agent.CollectReview(ctx, a.Tools, "", "")
+			var diff string
+			err := interruptible(ctx, interrupts, a, func(sub context.Context) error {
+				var e error
+				diff, e = agent.CollectReview(sub, a.Tools, "", "")
+				return e
+			})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			} else if diff == "" {
 				fmt.Println(agent.NoChanges)
 			} else {
-				fmt.Println(diff)
+				fmt.Println(renderDiff(diff, color))
 			}
 		case "/usage":
 			printJSON(a.Thread.Total())
@@ -666,7 +731,9 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 				return e
 			}
 		default:
-			report(checkpoints.capture(a, func() error { return runInput(ctx, a, line) }))
+			report(checkpoints.capture(a, func() error {
+				return interruptible(ctx, interrupts, a, func(sub context.Context) error { return runInput(sub, a, line) })
+			}))
 		}
 	}
 }

@@ -29,7 +29,7 @@ func (a *Agent) specifications(ctx context.Context) ([]provider.Tool, error) {
 	if a.remote == nil {
 		rem, e := a.discover(ctx)
 		if e != nil {
-			a.remote = nil
+			a.CloseMCP()
 			return nil, e
 		}
 		a.remoteSpecs = rem
@@ -39,7 +39,7 @@ func (a *Agent) specifications(ctx context.Context) ([]provider.Tool, error) {
 	}
 	if len(a.remoteSpecs) == 1 {
 		all := append(specs, a.remoteSpecs...)
-		if len(tools.JSON(provider.Payload("openai", provider.Request{Tools: all})["tools"])) <= 4500 {
+		if len(tools.JSON(provider.Payload("openai", provider.Request{Tools: all})["tools"])) <= 4800 {
 			return all, nil
 		}
 	}
@@ -68,7 +68,9 @@ func (a *Agent) progress(b provider.Block, out string) {
 		arg = a.Tools.Explanation
 		for _, item := range a.Tools.Plan {
 			step, _ := item.(Object)
-			arg += "\n  [" + tools.Str(step, "status") + "] " + tools.Str(step, "step")
+			status := tools.Str(step, "status")
+			mark := map[string]string{"completed": "✔", "in_progress": "▶", "pending": "○"}[status]
+			arg += "\n  " + mark + " [" + status + "] " + tools.Str(step, "step")
 		}
 	}
 	fmt.Fprintln(a.Progress, security.Redact("• "+b.Name+"("+arg+")"))
@@ -76,6 +78,8 @@ func (a *Agent) progress(b provider.Block, out string) {
 
 // Switch threads without carrying over a worker, shell, or billing session.
 func (a *Agent) Switch(ctx context.Context, thread *Thread) {
+	a.Images = nil
+	a.CloseMCP()
 	a.Tools.Sessions.Reset()
 	if a.Team != nil {
 		a.Team.Close()
@@ -114,4 +118,19 @@ func (a *Agent) request(ctx context.Context, req provider.Request) (provider.Res
 		fmt.Fprintln(a.Progress, security.Redact(text))
 	}
 	return result, err
+}
+
+// Interrupt discards process handles and partial tool exchanges but keeps
+// the selected thread, its settings and completed messages.
+func (a *Agent) Interrupt(ctx context.Context) {
+	a.CloseMCP()
+	a.Tools.Sessions.Reset()
+	if a.Team != nil {
+		a.Team.Close()
+		a.Team = NewTeam(ctx)
+	}
+	msgs := a.Thread.Messages
+	if len(msgs) > 0 && msgs[len(msgs)-1].Role == "assistant" && hasCall(msgs[len(msgs)-1]) {
+		a.Thread.Messages = msgs[:len(msgs)-1]
+	}
 }

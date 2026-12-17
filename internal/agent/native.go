@@ -198,6 +198,9 @@ func (c *Config) rule(s string) error {
 func (c *Config) setting(key, raw string, strict bool) error {
 	key = strings.TrimSpace(key)
 	raw = strings.TrimSpace(raw)
+	if rest, ok := strings.CutPrefix(key, "mcp_servers."); ok {
+		return c.serverSetting(rest, raw, strict)
+	}
 	if d, ok := strings.CutPrefix(key, "exec_policy."); ok {
 		if _, e := security.Merge([]string{d}, nil); e != nil {
 			return e
@@ -218,6 +221,11 @@ func (c *Config) setting(key, raw string, strict bool) error {
 		return e
 	}
 	switch key {
+	case "allow_fetch_url":
+		if v != "true" && v != "false" {
+			return fmt.Errorf("allow_fetch_url must be boolean")
+		}
+		c.AllowFetch = v == "true"
 	case "model":
 		c.Model = v
 	case "model_provider":
@@ -237,13 +245,7 @@ func (c *Config) setting(key, raw string, strict bool) error {
 			c.DocLimit = n
 		}
 	default:
-		if name, ok := strings.CutPrefix(key, "mcp_servers."); ok && strings.HasSuffix(name, ".url") {
-			server, e := scalar(strings.TrimSuffix(name, ".url"))
-			if e != nil || server == "" {
-				return fmt.Errorf("invalid MCP server")
-			}
-			c.Servers[server] = v
-		} else if strict {
+		if strict {
 			return fmt.Errorf("unsupported setting %q", key)
 		}
 	}

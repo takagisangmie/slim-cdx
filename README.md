@@ -2,14 +2,14 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-cdx` (`0.178.0-slim.3`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
+**`slim-cdx` (`0.178.0-slim.4`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
 
-The Windows build is **11.33 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.69–7.35 MiB** and use either system ripgrep or the built-in search.
+The Windows build is **11.56 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.88–7.58 MiB** and use either system ripgrep or the built-in search.
 
 > Related projects in the `slim-*` family
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.4`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.4`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.3`, 6.7–11.3 MiB — Go + Windows `rg` · Zero Telemetry · 41× smaller · Responses/Chat/Messages · `apply_patch`)
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.5`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.5`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.4`, 6.9–11.6 MiB — Go + Windows `rg` · Zero Telemetry · 41× smaller · Responses/Chat/Messages · `apply_patch`)
 
 ---
 
@@ -26,7 +26,7 @@ The Windows build is **11.33 MiB** including a SHA-256-verified `rg.exe`. Linux 
   - `doctor` reports the search backend and cache directory (`%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` / `~/.cache` on Linux, `~/Library/Caches` on macOS). Set `CODEX_DISABLE_EMBEDDED_RG=1` to force pure-Go search.
 - **Core Coding Agent Engine (`0.178.0` architecture)**
   - **Thread / Turn / Item** persistence (`exec`, `review`, `resume --last`, `fork`, `threads list`, `--json`, `-o`, `--output-schema`, `--ephemeral`, `--worktree`/`-w`).
-  - **`apply_patch`** Freeform patch engine (`Add` / `Delete` / `Update` / `Move` / `@@` context hunks), **`exec_command` + `write_stdin`** persistent sessions with output spill, **`update_plan`**, **`request_user_input`**, **`spawn_agent`** (`default`/`explorer`/`worker`/`awaiter`), **`AGENTS.override.md` → `AGENTS.md`** hierarchy (32 KB budget), **90%/95%** context checkpoint compaction, **strictest-wins** policy rules (`allow < prompt < prompt-user < forbidden`), **Agent Skills (`SKILL.md`)**, **Hooks** (Command + HTTP), and **HTTP MCP**.
+  - **`apply_patch`** Freeform patch engine (`Add` / `Delete` / `Update` / `Move` / `@@` context hunks), **`exec_command` + `write_stdin`** persistent sessions with output spill, **`update_plan`**, **`request_user_input`**, **`spawn_agent`** (`default`/`explorer`/`worker`/`awaiter`), **`AGENTS.override.md` → `AGENTS.md`** hierarchy (32 KB budget), **90%/95%** context checkpoint compaction, **strictest-wins** policy rules (`allow < prompt < prompt-user < forbidden`), **Agent Skills (`SKILL.md`)**, **Hooks** (Command + HTTP), and **HTTP + stdio MCP**.
 
 ---
 
@@ -39,7 +39,7 @@ The workspace file `.codex-clone/config.json` still supplies legacy settings, in
 3. The selected `[profiles.NAME]` from the user and project files when `--profile NAME` is present.
 4. Repeated `-c key=value` arguments in order, then dedicated CLI flags such as `--model`.
 
-`CODEX_MAX_TOKENS` overrides file defaults. An explicit `-c max_tokens=...` or `--max-tokens N` wins over that variable. The built-in reader supports the fields below, quoted strings, integers, comments, dotted settings and multiline arrays. It implements a subset of TOML. Use `responses`, `openai` (Chat) or `anthropic` as `model_provider`. MCP servers use HTTP URLs. Trust the project configuration before running a session.
+`CODEX_MAX_TOKENS` overrides file defaults. An explicit `-c max_tokens=...` or `--max-tokens N` wins over that variable. The built-in reader supports the fields below, quoted strings, integers, comments, dotted settings and multiline arrays. It implements a subset of TOML. Use `responses`, `openai` (Chat) or `anthropic` as `model_provider`. MCP supports HTTP and local stdio servers. Trust the project configuration before running a session.
 
 ```toml
 model_provider = "openai"
@@ -70,6 +70,53 @@ slim-cdx mcp list -c mcp_servers.docs.url=http://localhost:8765/mcp
 ```
 
 The session captures the working directory, OS, shell, branch and skill catalog once. It reads one applicable document per directory from the repository root to the working directory. A nonempty `AGENTS.override.md` takes precedence over `AGENTS.md`. More specific directories take priority when the byte budget runs out. Linked paths are rejected. Start a new session to pick up changed guidance.
+
+## Images, local MCP and public pages
+
+```sh
+slim-cdx exec -i before.png --image after.webp 'Compare the two layouts'
+slim-cdx mcp add docs https://example.org/mcp
+slim-cdx mcp add local my-mcp-server --stdio
+slim-cdx mcp list
+slim-cdx mcp remove local
+```
+
+Repeat `-i` or `--image` for local images. In an interactive prompt, use `@screenshots/cart.png`. The `view_image` tool can inspect another image during the turn. File access follows workspace and additional-directory rules. Each file must have a PNG, JPEG, GIF or WebP signature and be at most 5 MiB. Use a vision-capable model. The configured provider receives image data. Events and thread snapshots omit the bytes, so attach the images again after resuming from disk.
+
+A server can use an HTTP `url` or a local `command` in `config.toml`. The CLI passes local arguments directly to the executable. Both an inline `env` table and a separate `[mcp_servers.local.env]` section are supported.
+
+```toml
+[mcp_servers.local]
+command = "my-mcp-server"
+args = ["--stdio"]
+env = { LOG_LEVEL = "warn" }
+framing = "auto"
+```
+
+Local MCP servers run with your OS privileges. Only configure trusted executables and arguments. Workspace mode asks for approval before launch. Read-only and Plan modes skip local servers. A noninteractive client cannot grant a pending approval. Prefix restrictions apply even with full access. `mcp add` and `mcp remove` edit the legacy workspace configuration. Change TOML entries in the file that defines them.
+
+The client sends `initialize` and `notifications/initialized`, discovers tools with `tools/list` and reuses the process for `tools/call`. Automatic framing starts with newline JSON. On EOF or a three-second probe timeout, it tries a fresh process with `Content-Length` frames. Set `framing = "jsonl"` for slow line-based servers or `"content-length"` for header-only servers. RPC calls time out after 30 seconds. Timeout, interruption and session exit terminate the local process tree.
+
+`fetch_url` is off by default. To allow it, use `-c allow_fetch_url=true`, set the same top-level TOML key, or choose full access. Plan mode disables it. Only public HTTP(S) requests are supported. The client checks each redirect, rejects private and special IP ranges, rejects mixed public/private DNS answers and connects to a validated IP directly. It reads up to 1 MiB in 20 seconds, removes script and style blocks from HTML and returns up to 32,000 bytes of text. A fetched page is shared with the configured model.
+
+## App server and terminal
+
+Run `slim-cdx app-server` to exchange one JSON-RPC 2.0 object per line over standard input and output. Send the following requests one at a time. Replace `THREAD_ID` and `TURN_ID` with the actual values returned by the start requests. Send the interrupt only while a turn is active.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"thread/start","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"thread/list","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"turn/start","params":{"threadId":"THREAD_ID","input":[{"type":"text","text":"Inspect the tests"}]}}
+{"jsonrpc":"2.0","id":5,"method":"turn/interrupt","params":{"threadId":"THREAD_ID","turnId":"TURN_ID"}}
+{"jsonrpc":"2.0","id":6,"method":"shutdown"}
+```
+
+This lightweight subset accepts one active turn at a time, on a thread started by the current server. `thread/list` also shows saved IDs unless `--ephemeral` is used. Notifications include `item/started`, `item/completed` and `turn/completed`. The terminal status is `completed`, `failed` or `interrupted`. A canceled turn leaves the server available for another request. The server inherits the CLI workspace, sandbox and approvals.
+
+In the REPL, Ctrl+C cancels active model or shell work and returns to the prompt. Unified patches and `/diff` use green additions, red deletions and cyan hunk headers on compatible terminals. Plan steps show ✔, ▶ and ○. Redirected output, `NO_COLOR` and `--json` disable ANSI styling.
+
+For `exec --output-schema JSON_OR_PATH`, a failed final validation triggers one focused correction request. If the corrected answer still fails, the command returns a nonzero status without writing the final output file. With `--json`, look for the `schema_retry` warning and the terminal turn event.
 
 ## Approvals, edits and interactive sessions
 
@@ -103,7 +150,7 @@ slim-cdx review --commit ab12cd3
 
 The default review covers tracked changes against HEAD and readable untracked text. A base review compares the working tree to the merge base. A commit review examines that revision. An empty diff finishes locally. Without Git, default review samples accessible workspace text. Revision selection requires Git. Reviews use a read-only tool set and request concrete findings ordered from P0 to P3. Canonical findings such as `[P1] src/cart.js:42 - Incorrect total` become `findings` entries with priority, path, line and message in `turn.completed`.
 
-`--json` emits `thread.started`, `turn.started`, paired `item.started` and `item.completed` events, then `turn.completed` or `turn.failed`. Per-turn `usage` includes `input_tokens`, `cached_input_tokens` and `output_tokens`. `total_usage` tracks the thread. `plan.updated` carries the explanation and steps. The built-in set uses 15 tool definitions. Multiple or oversized MCP schemas use `mcp_call` to list and invoke tools on demand, keeping the initial request within 16 tools and 4,500 bytes of serialized tool definitions.
+`--json` emits `thread.started`, `turn.started`, paired `item.started` and `item.completed` events, then `turn.completed` or `turn.failed`. Per-turn `usage` includes `input_tokens`, `cached_input_tokens` and `output_tokens`. `total_usage` tracks the thread. `plan.updated` carries the explanation and steps. The built-in set uses 16 tool definitions by default. Multiple or oversized MCP schemas use `mcp_call` to list and invoke tools on demand, keeping the initial request within 18 tools and 4,800 bytes of serialized tool definitions.
 
 ## Output limits and interrupted calls
 
@@ -170,13 +217,13 @@ The workspace ledger at `.codex-clone/spending.json` tracks UTC calendar months 
 
 Download the matching asset and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-cdx/releases).
 
-| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.3`) |
+| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.4`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.33 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 6.78 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.35 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.21 MiB |
-| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.69 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.56 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 7.00 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.58 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.43 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.88 MiB |
 
 ### macOS and Linux
 
@@ -243,5 +290,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.3` tracks upstream `0.178.0`).
+- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.4` tracks upstream `0.178.0`).
 - This independent clean-room implementation is intended for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by OpenAI.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

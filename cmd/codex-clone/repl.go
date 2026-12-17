@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slim/internal/agent"
+	"slim/internal/provider"
 	"slim/internal/security"
 	"slim/internal/tools"
 	"slim/prompts"
@@ -64,7 +67,7 @@ func (h *history) rewind(a *agent.Agent, value string) error {
 	printJSON(agent.Object{"rewound": n, "thread": a.Thread.ID})
 	return nil
 }
-func inlineFiles(t *tools.Tools, line string) (string, error) {
+func inlineFiles(t *tools.Tools, line string, attachments ...*[]provider.Block) (string, error) {
 	var extra strings.Builder
 	seen := map[string]bool{}
 	for _, word := range strings.Fields(line) {
@@ -76,6 +79,18 @@ func inlineFiles(t *tools.Tools, line string) (string, error) {
 			continue
 		}
 		seen[name] = true
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			if len(attachments) == 0 {
+				return "", fmt.Errorf("image input unavailable")
+			}
+			block, e := t.Image(name)
+			if e != nil {
+				return "", e
+			}
+			*attachments[0] = append(*attachments[0], block)
+			continue
+		}
 		path, err := t.Resolve(name)
 		if err != nil {
 			return "", err
@@ -146,17 +161,19 @@ func runInput(ctx context.Context, a *agent.Agent, line string) error {
 		a.Tools.Mode = mode
 		a.Extra = extra
 		if e == nil && a.Events == nil {
-			fmt.Println(answer)
+			fmt.Println(plain(answer))
 		}
 		if e == nil {
 			e = a.Save()
 		}
 		return e
 	}
-	prompt, e := inlineFiles(a.Tools, line)
+	var images []provider.Block
+	prompt, e := inlineFiles(a.Tools, line, &images)
 	if e != nil {
 		return e
 	}
+	a.Images = append(a.Images, images...)
 	_, e = a.Run(ctx, prompt, a.Thread.Persistent)
 	return e
 }
@@ -210,4 +227,78 @@ func changeThread(ctx context.Context, a *agent.Agent, auth *security.Auth, path
 	}
 	printJSON(agent.Object{"thread": thread.ID, "parent": thread.Parent})
 	return nil
+}
+
+type plainWriter struct{ io.Writer }
+
+func (w plainWriter) Write(p []byte) (int, error) {
+	_, err := io.WriteString(w.Writer, plain(string(p)))
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+func plain(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\x1b", ""), "\u009b", "")
+}
+
+func useColor(tty, jsonMode bool) bool {
+	_, disabled := os.LookupEnv("NO_COLOR")
+	return tty && !jsonMode && !disabled && os.Getenv("TERM") != "dumb"
+}
+func terminalColor(out *os.File, jsonMode bool) (bool, func()) {
+	st, e := out.Stat()
+	if !useColor(e == nil && st.Mode()&os.ModeCharDevice != 0, jsonMode) {
+		return false, func() {}
+	}
+	return enableANSI(out)
+}
+
+func renderDiff(diff string, color bool) string {
+	diff = plain(diff)
+	if !color {
+		return diff
+	}
+	lines := strings.Split(diff, "\n")
+	for i, line := range lines {
+		code := ""
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			code = "36"
+		case strings.HasPrefix(line, "+"):
+			code = "32"
+		case strings.HasPrefix(line, "-"):
+			code = "31"
+		}
+		if code != "" {
+			lines[i] = "\x1b[" + code + "m" + line + "\x1b[0m"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Successful turns leave background command contexts alive. Ctrl+C cancels
+// just the current operation, then drains its workers before the next prompt.
+func interruptible(parent context.Context, interrupts <-chan os.Signal, a *agent.Agent, run func(context.Context) error) error {
+	sub, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, cancel)
+	defer stop()
+	done := make(chan struct{})
+	joined := make(chan struct{})
+	go func() {
+		defer close(joined)
+		select {
+		case <-interrupts:
+			cancel()
+		case <-done:
+		}
+	}()
+	err := run(sub)
+	close(done)
+	<-joined
+	if sub.Err() != nil {
+		a.Interrupt(parent)
+		return errors.New("Interrupted. Ready for another prompt.")
+	}
+	return err
 }

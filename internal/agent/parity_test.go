@@ -109,20 +109,21 @@ func TestInstructionSnapshot(t *testing.T) {
 }
 func TestFirstRequestBounds(t *testing.T) {
 	a := tester(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
-	for _, n := range []int{0, 1, 2} {
+	for _, n := range []int{0, -1, 1, 2} {
+		a.Tools.AllowFetch = n != 0
 		a.remote = map[string]*remote{}
 		a.remoteSpecs = nil
 		for i := 0; i < n; i++ {
 			a.remoteSpecs = append(a.remoteSpecs, tools.Spec("demo", strings.Repeat("x", 5000), "a"))
 		}
 		specs, e := a.specifications(t.Context())
-		if e != nil || len(specs) > 16 {
+		if e != nil || len(specs) > 18 {
 			t.Fatal(len(specs), e)
 		}
 		for _, kind := range []string{"responses", "openai", "anthropic"} {
 			wire := tools.JSON(provider.Payload(kind, provider.Request{Tools: specs})["tools"])
 			t.Log(kind, len(specs), len(wire))
-			if len(wire) > 4500 {
+			if len(wire) > 4800 {
 				t.Error("tool budget exceeded")
 			}
 		}
