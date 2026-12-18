@@ -2,14 +2,14 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-cdx` (`0.178.0-slim.4`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
+**`slim-cdx` (`0.178.0-slim.5`)** is a zero-telemetry, single-file coding assistant for Windows x64, macOS and Linux. It tracks the `0.178.0` CLI interface, uses the Go standard library, sends zero telemetry/OTLP traffic, and connects directly to your configured model provider with an API key.
 
-The Windows build is **11.56 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.88–7.58 MiB** and use either system ripgrep or the built-in search.
+The Windows build is **11.64 MiB** including a SHA-256-verified `rg.exe`. Linux and macOS builds are **6.94–7.67 MiB** and use either system ripgrep or the built-in search.
 
 > Related projects in the `slim-*` family
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.5`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.5`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.4`, 6.9–11.6 MiB — Go + Windows `rg` · Zero Telemetry · 41× smaller · Responses/Chat/Messages · `apply_patch`)
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.351-slim.6`, 87–121 MiB — Node 24 SEA · Zero Telemetry · Skills · Custom Subagents · Hooks · Worktree)
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.32-slim.6`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Zero Telemetry · Cascade · Swarm · `update_steps` · ACP)
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.178.0-slim.5`, 6.9–11.6 MiB — Go + Windows `rg` · Zero Telemetry · 40× smaller · Responses/Chat/Messages · `apply_patch`)
 
 ---
 
@@ -95,7 +95,9 @@ framing = "auto"
 
 Local MCP servers run with your OS privileges. Only configure trusted executables and arguments. Workspace mode asks for approval before launch. Read-only and Plan modes skip local servers. A noninteractive client cannot grant a pending approval. Prefix restrictions apply even with full access. `mcp add` and `mcp remove` edit the legacy workspace configuration. Change TOML entries in the file that defines them.
 
-The client sends `initialize` and `notifications/initialized`, discovers tools with `tools/list` and reuses the process for `tools/call`. Automatic framing starts with newline JSON. On EOF or a three-second probe timeout, it tries a fresh process with `Content-Length` frames. Set `framing = "jsonl"` for slow line-based servers or `"content-length"` for header-only servers. RPC calls time out after 30 seconds. Timeout, interruption and session exit terminate the local process tree.
+The client sends `initialize` and `notifications/initialized`, discovers tools with `tools/list` and reuses the process for `tools/call`. Automatic framing starts with newline JSON. On EOF during initialization or a three-second probe timeout, it tries a fresh process with `Content-Length` frames. Set `framing = "jsonl"` for slow line-based servers or `"content-length"` for header-only servers. RPC calls time out after 30 seconds. Timeout, interruption and session exit terminate the local process tree.
+
+Use `/mcp` for connection status, `/mcp resources [server]` to list resources and `/mcp read server URI` to read one. The model can use `mcp_call` with `name` set to `resources/list` or `resources/read` and `arguments` containing `server` and, for reads, `uri`. A broken stdio transport stays offline for the rest of the turn. The next turn refreshes its catalog. Verify external effects before requesting another call. A missing reply never triggers automatic replay.
 
 `fetch_url` is off by default. To allow it, use `-c allow_fetch_url=true`, set the same top-level TOML key, or choose full access. Plan mode disables it. Only public HTTP(S) requests are supported. The client checks each redirect, rejects private and special IP ranges, rejects mixed public/private DNS answers and connects to a validated IP directly. It reads up to 1 MiB in 20 seconds, removes script and style blocks from HTML and returns up to 32,000 bytes of text. A fetched page is shared with the configured model.
 
@@ -112,7 +114,9 @@ Run `slim-cdx app-server` to exchange one JSON-RPC 2.0 object per line over stan
 {"jsonrpc":"2.0","id":6,"method":"shutdown"}
 ```
 
-This lightweight subset accepts one active turn at a time, on a thread started by the current server. `thread/list` also shows saved IDs unless `--ephemeral` is used. Notifications include `item/started`, `item/completed` and `turn/completed`. The terminal status is `completed`, `failed` or `interrupted`. A canceled turn leaves the server available for another request. The server inherits the CLI workspace, sandbox and approvals.
+This server accepts one active turn at a time. `initialize` lists supported methods. `model/list` reports the configured model locally. Send `thread/resume` or `thread/fork` with `{"threadId":"THREAD_ID"}` to reopen or branch a saved conversation. Use the saved provider. The host bounds filesystem access and Plan mode survives both operations. For thread and turn mutations, an optional string `params.idempotencyKey` reuses the first successful reply for the same method and parameters. Reusing that key with different parameters fails. The last 256 keys live only in this server process.
+
+`thread/list` also shows saved IDs unless `--ephemeral` is used. Notifications include `item/started`, `item/completed` and `turn/completed`. The terminal status is `completed`, `failed` or `interrupted`. A canceled turn leaves the server available for another request. The server inherits the CLI workspace, sandbox and approvals.
 
 In the REPL, Ctrl+C cancels active model or shell work and returns to the prompt. Unified patches and `/diff` use green additions, red deletions and cyan hunk headers on compatible terminals. Plan steps show ✔, ▶ and ○. Redirected output, `NO_COLOR` and `--json` disable ANSI styling.
 
@@ -131,13 +135,17 @@ Choose `--sandbox read-only|workspace-write|danger-full-access` independently of
 
 User and project `.codex/rules/*.rules` files accept declarations such as `prefix_rule(pattern=["git", ["reset", "clean"]], decision="forbidden")`. Prefixes match command words. Restrictions accumulate across sources and overrides. The strongest result wins, with `forbidden` above `prompt` above `allow`. An allow rule cannot expand the sandbox. Shell syntax is handled conservatively. These rules cover command prefixes and cannot inspect everything a program may do.
 
-`apply_patch` validates every file and hunk before writing. It tries exact lines, then ignores trailing whitespace, then trims both ends. Context retains its original whitespace. Errors identify the patch location and expected context. Successful edits report `+added/-removed` per file. Each file is replaced atomically, with rollback attempted on a later write failure. A process crash can interrupt a multi-file operation.
+`apply_patch` validates every file and hunk before writing. It tries exact lines, then ignores trailing whitespace, then trims both ends. Context retains its original whitespace, including mixed LF and CRLF endings. An unterminated final line stays unterminated. Errors identify the patch location and expected context. Successful edits report `+added/-removed` per file. Each file is replaced atomically, with rollback attempted on a later write failure. A process crash can interrupt a multi-file operation.
 
 Run `slim-cdx` without arguments to stream responses and see tool progress. Use `@src/cart.js` to attach workspace text (128 KiB total), or `!echo ready` to run a command under the active policy. Long-running model commands return a `session_id`. The model can send input or poll incremental output with `write_stdin`. Large output spills to a file that `read_file` can open.
 
+- `/help`, `/history`, `/branches` and `/export [path]` run locally. Export writes redacted conversation text to a new Markdown file (default `thread-<id>.md`). Unknown slash commands show a suggestion. Use `//` to send text starting with a slash.
+- On an interactive terminal, press Tab to complete a command or path. Use `@"my notes.txt"` and `@'my shot.png'` for spaces. Bracketed paste normalizes CR, LF and CRLF into a single prompt. Press Enter to submit. Use `/statusbar off` or `CODEX_NO_STATUS=1` to hide prompt details.
+- `--continue` resumes the last thread. Plan mode survives resume and fork, even with a full-access sandbox. Toggle `/plan` explicitly before editing. `/compact [focus]` includes the focus and matching excerpts in the local summary.
+- Interactive tool approval accepts `y` once, `s` for the same action and arguments in this session, `e` to replace arguments and `n reason` to decline with feedback. Edits pass policy checks again. Thread and policy changes clear session grants. Repeated identical calls trigger warnings at 3, 5, 8 and 12. The 13th stops the turn before execution. Empty stdin polls and agent waits are exempt.
 - Inspect or change settings with `/status`, `/model`, `/approvals`, `/sandbox`, `/cost`, `/usage`, `/mcp` and `/skills`.
 - Use `/init` to create a starter `AGENTS.md` without replacing an existing file. `/plan` toggles planning. `/compact` summarizes context. `/diff` and `/review` inspect changes.
-- `/resume [ID]`, `/fork [ID]` and `/clear` switch threads. `/rewind [N]` restores dialogue, plan and tracked files for the last N steps (default one). The last 20 checkpoints stay in memory until a thread switch or exit. A conflicting edit stops restoration. Spending already incurred remains charged.
+- `/resume [ID]`, `/fork [ID]` and `/clear` switch threads. `/rewind [N]` restores dialogue, plan and tracked files for the last N steps (default one). Non-ephemeral threads keep up to 20 private checkpoints in `.codex-clone/threads/<id>/rewind.json` across restarts. The file limit is 4 MiB per image and the serialized history limit is 32 MiB. Older steps drop first. If a step exceeds the budget or contains an active credential in changed file bytes, the saved chain stops there. Treat this directory as sensitive. A conflicting edit stops restoration. Spending already incurred remains charged.
 - File tools record their changes directly. Shell snapshots are best effort, limited to accessible workspace files up to 4 MiB each, 32 MiB total and 10,000 files. Protected paths, `.build`, `node_modules`, external effects, detached work and remote services are outside this guarantee.
 
 ## Review and structured output
@@ -191,7 +199,7 @@ printf 'new constraint' | slim-cdx exec fork --last 'Try another approach'
 
 The model can put `[GOAL_CONTINUE]` or `[GOAL_COMPLETE]` on a separate final line. Structured answers can use `{"goal_status":"continue"}`, `{"needs_continuation":true}` or `{"goal_status":"completed"}`. Without a signal, the CLI stops and leaves the objective active. The default is eight turns including the initial request. `--max-turns` overrides `max_goal_turns`. Reaching the cap emits a `goal_turn_limit` warning.
 
-Snapshots retain the model, provider, effort, sandbox, approval policy and additional directories. `resume` and `fork` restore those settings before applying explicit CLI overrides. Passing `--add-dir` replaces the saved list. Credentials are resolved separately. With both a prompt and piped input, `exec resume` and `exec fork` append the input in `<stdin>...</stdin>`. Dynamic context precedes the project instructions. Adding an overlapping directory cannot make `.git` or `.codex-clone` writable through file tools.
+Snapshots retain Plan mode, the model, provider, effort, sandbox, approval policy and additional directories. `resume` and `fork` restore those settings before applying explicit CLI overrides. Passing `--add-dir` replaces the saved list. Credentials are resolved separately. With both a prompt and piped input, `exec resume` and `exec fork` append the input in `<stdin>...</stdin>`. Dynamic context precedes the project instructions. Adding an overlapping directory cannot make `.git` or `.codex-clone` writable through file tools.
 
 ## Spending and JSON events
 
@@ -217,13 +225,13 @@ The workspace ledger at `.codex-clone/spending.json` tracks UTC calendar months 
 
 Download the matching asset and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-cdx/releases).
 
-| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.4`) |
+| Platform | CPU | Release Asset | Local build size (`0.178.0-slim.5`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.56 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 7.00 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.58 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.43 MiB |
-| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.88 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.64 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 7.08 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.67 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.52 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.94 MiB |
 
 ### macOS and Linux
 
@@ -290,5 +298,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.4` tracks upstream `0.178.0`).
+- **Versioning** follows `<upstream-version>-slim.<patch>` (e.g., `0.178.0-slim.5` tracks upstream `0.178.0`).
 - This independent clean-room implementation is intended for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by OpenAI.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

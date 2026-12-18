@@ -26,7 +26,17 @@ func (a *Agent) specifications(ctx context.Context) ([]provider.Tool, error) {
 	if a.Team != nil {
 		specs = append(specs, teamSpecs()...)
 	}
-	if a.remote == nil {
+	reconnect := false
+	online := a.peers[:0]
+	for _, peer := range a.peers {
+		if peer.disconnected() {
+			reconnect = true
+		} else {
+			online = append(online, peer)
+		}
+	}
+	a.peers = online
+	if a.remote == nil || reconnect {
 		rem, e := a.discover(ctx)
 		if e != nil {
 			a.CloseMCP()
@@ -34,16 +44,20 @@ func (a *Agent) specifications(ctx context.Context) ([]provider.Tool, error) {
 		}
 		a.remoteSpecs = rem
 	}
-	if len(a.remoteSpecs) == 0 {
+	resources := false
+	for _, r := range a.servers {
+		resources = resources || r.resources
+	}
+	if len(a.remoteSpecs) == 0 && !resources {
 		return specs, nil
 	}
-	if len(a.remoteSpecs) == 1 {
+	if len(a.remoteSpecs) == 1 && !resources {
 		all := append(specs, a.remoteSpecs...)
 		if len(tools.JSON(provider.Payload("openai", provider.Request{Tools: all})["tools"])) <= 4800 {
 			return all, nil
 		}
 	}
-	return append(specs, tools.Spec("mcp_call", "Omit name to list MCP tools.", "name? arguments?:object")), nil
+	return append(specs, tools.Spec("mcp_call", "Omit name: catalog. resources/list or resources/read: server,uri.", "name? arguments?:object")), nil
 }
 func (a *Agent) progress(b provider.Block, out string) {
 	if a.Progress == nil {
@@ -78,6 +92,7 @@ func (a *Agent) progress(b provider.Block, out string) {
 
 // Switch threads without carrying over a worker, shell, or billing session.
 func (a *Agent) Switch(ctx context.Context, thread *Thread) {
+	a.ResetApprovals()
 	a.Images = nil
 	a.CloseMCP()
 	a.Tools.Sessions.Reset()
@@ -87,7 +102,7 @@ func (a *Agent) Switch(ctx context.Context, thread *Thread) {
 	}
 	a.Tools.Plan = nil
 	a.Tools.Explanation = ""
-	a.Tools.PlanOnly = false
+	a.Tools.PlanOnly = thread.PlanOnly
 	a.costs = nil
 	a.Thread = thread
 	a.header = ""

@@ -85,15 +85,31 @@ func locate(src, want []string, start int, eof bool) int {
 	return -1
 }
 func edit(data string, body []string, first int, diff *strings.Builder) (string, error) {
+	type fragment struct{ text, eol string }
+	var src, out []fragment
+	var lines []string
+	crlf, lf := 0, 0
+	for rest := data; rest != ""; {
+		line, tail, terminated := strings.Cut(rest, "\n")
+		rest = tail
+		eol := ""
+		if terminated {
+			if strings.HasSuffix(line, "\r") {
+				line = strings.TrimSuffix(line, "\r")
+				eol = "\r\n"
+				crlf++
+			} else {
+				eol = "\n"
+				lf++
+			}
+		}
+		src = append(src, fragment{line, eol})
+		lines = append(lines, line)
+	}
 	sep := "\n"
-	if strings.Contains(data, "\r\n") {
+	if crlf > lf {
 		sep = "\r\n"
 	}
-	lines := strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	var out []string
 	cursor := 0
 	for i := 0; i < len(body); {
 		anchored := false
@@ -106,7 +122,7 @@ func edit(data string, body []string, first int, diff *strings.Builder) (string,
 				if idx < 0 {
 					return "", fmt.Errorf("patch line %d, source line %d: missing anchor %q", first+i-1, cursor+1, anchor)
 				}
-				out = append(out, lines[cursor:idx+1]...)
+				out = append(out, src[cursor:idx+1]...)
 				cursor = idx + 1
 			}
 		}
@@ -146,9 +162,10 @@ func edit(data string, body []string, first int, diff *strings.Builder) (string,
 		if n < 0 {
 			return "", fmt.Errorf("patch line %d, source line %d: context mismatch, expected %q", first+start, cursor+1, strings.Join(before[:min(3, len(before))], "\\n"))
 		}
-		out = append(out, lines[cursor:n]...)
+		out = append(out, src[cursor:n]...)
 		// A fuzzy match must not rewrite unrelated whitespace in context lines.
 		pos := n
+		var removed []string
 		newStart := len(out)
 		var hunk strings.Builder
 		for _, l := range body[start:i] {
@@ -165,12 +182,26 @@ func edit(data string, body []string, first int, diff *strings.Builder) (string,
 			}
 			switch l[0] {
 			case ' ':
-				out = append(out, lines[pos])
+				out = append(out, src[pos])
+				removed = nil
 				pos++
 			case '-':
+				removed = append(removed, src[pos].eol)
 				pos++
 			case '+':
-				out = append(out, l[1:])
+				eol := sep
+				if pos > 0 && src[pos-1].eol != "" {
+					eol = src[pos-1].eol
+				} else if pos < len(src) && src[pos].eol != "" {
+					eol = src[pos].eol
+				}
+				if len(removed) > 0 {
+					if removed[0] != "" {
+						eol = removed[0]
+					}
+					removed = removed[1:]
+				}
+				out = append(out, fragment{l[1:], eol})
 			}
 		}
 		if diff != nil {
@@ -179,11 +210,22 @@ func edit(data string, body []string, first int, diff *strings.Builder) (string,
 		}
 		cursor = n + len(before)
 	}
-	out = append(out, lines[cursor:]...)
+	out = append(out, src[cursor:]...)
 	if len(out) == 0 {
 		return "", nil
 	}
-	return strings.Join(out, sep) + sep, nil
+	var result strings.Builder
+	for i, line := range out {
+		result.WriteString(line.text)
+		if i == len(out)-1 && len(src) > 0 && src[len(src)-1].eol == "" {
+			break
+		}
+		if line.eol == "" {
+			line.eol = sep
+		}
+		result.WriteString(line.eol)
+	}
+	return result.String(), nil
 }
 
 // All source and destination checks precede the first replacement. On
@@ -380,6 +422,16 @@ func commit(writes []replacement) error {
 		}
 	}
 	return nil
+}
+func (t *Tools) Writable(path string) (string, error) {
+	if t.PlanOnly || t.Mode == "read-only" {
+		return "", fmt.Errorf("file writes disabled")
+	}
+	p, e := t.Resolve(path)
+	if e != nil {
+		return "", e
+	}
+	return p, checkWrite(p)
 }
 func checkWrite(path string) error {
 	parts := strings.Split(strings.ToLower(filepath.ToSlash(path)), "/")

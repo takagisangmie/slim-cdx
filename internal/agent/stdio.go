@@ -123,11 +123,13 @@ func (c Config) ServerList() Object {
 const maxFrame = 4 << 20
 const rpcTimeout = 30 * time.Second
 
+type rpcFailure struct{ error }
 type stdioPeer struct {
-	proc   *tools.PipeProcess
-	reader *bufio.Reader
-	framed bool
-	next   int
+	offline bool
+	proc    *tools.PipeProcess
+	reader  *bufio.Reader
+	framed  bool
+	next    int
 }
 
 func (p *stdioPeer) line(limit int) (string, error) {
@@ -219,7 +221,7 @@ func (p *stdioPeer) exchange(method string, params Object) (json.RawMessage, err
 			return nil, fmt.Errorf("unexpected MCP response id")
 		}
 		if len(msg.Error) > 0 && string(msg.Error) != "null" {
-			return nil, fmt.Errorf("MCP %s failed: %s", method, clip(string(msg.Error), 1000))
+			return nil, rpcFailure{fmt.Errorf("MCP %s failed: %s", method, clip(string(msg.Error), 1000))}
 		}
 		if len(msg.Result) == 0 {
 			return nil, fmt.Errorf("missing MCP result")
@@ -227,7 +229,20 @@ func (p *stdioPeer) exchange(method string, params Object) (json.RawMessage, err
 		return msg.Result, nil
 	}
 }
+func (p *stdioPeer) disconnected() bool {
+	if !p.offline && p.proc.Exited() {
+		p.offline = true
+		p.proc.Close()
+	}
+	return p.offline
+}
 func (p *stdioPeer) rpc(ctx context.Context, method string, params Object) (json.RawMessage, error) {
+	if p.disconnected() {
+		return nil, fmt.Errorf("MCP offline until next turn. No replay performed.")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, rpcTimeout)
 	defer cancel()
 	type result struct {
@@ -238,8 +253,15 @@ func (p *stdioPeer) rpc(ctx context.Context, method string, params Object) (json
 	go func() { data, e := p.exchange(method, params); ch <- result{data, e} }()
 	select {
 	case r := <-ch:
+		var failure rpcFailure
+		if r.err != nil && !errors.As(r.err, &failure) {
+			p.offline = true
+			p.proc.Close()
+			return nil, fmt.Errorf("MCP offline until next turn. Outcome unknown, do not replay: %w", r.err)
+		}
 		return r.data, r.err
 	case <-ctx.Done():
+		p.offline = true
 		p.proc.Close()
 		<-ch
 		return nil, ctx.Err()
@@ -250,6 +272,7 @@ func (a *Agent) CloseMCP() {
 		p.proc.Close()
 	}
 	a.peers = nil
+	a.servers = nil
 	a.remote = nil
 	a.remoteSpecs = nil
 }
@@ -266,7 +289,7 @@ func (a *Agent) connect(ctx context.Context, s StdioConfig, init Object) (remote
 	if decision == "forbidden" {
 		return r, fmt.Errorf("MCP command forbidden")
 	}
-	if (a.Tools.Mode != "danger-full-access" || decision != "allow" || a.Approval == "untrusted" && !matched) && !a.approve("Start local MCP server "+s.Command+" with user privileges?") {
+	if (a.Tools.Mode != "danger-full-access" || decision != "allow" || a.Approval == "untrusted" && !matched) && !a.approve("Start local MCP server "+tools.JSON(append([]string{s.Command}, s.Args...))+" with user privileges?") {
 		return r, fmt.Errorf("local MCP server requires approval")
 	}
 	for k, v := range s.Env {
@@ -290,7 +313,7 @@ func (a *Agent) connect(ctx context.Context, s StdioConfig, init Object) (remote
 			timeout = 3 * time.Second
 		}
 		sub, cancel := context.WithTimeout(ctx, timeout)
-		_, e = p.rpc(sub, "initialize", init)
+		r.init, e = p.rpc(sub, "initialize", init)
 		cancel()
 		if e == nil {
 			a.peers = append(a.peers, p)

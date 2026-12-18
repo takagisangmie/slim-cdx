@@ -19,6 +19,9 @@ func SaveAuth(path string, c Auth) error {
 	if c.Key == "" {
 		return errors.New("API key required")
 	}
+	return WritePrivate(path, c)
+}
+func WritePrivate(path string, c any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -92,4 +95,20 @@ func ReadKey(ask func(string) (string, error)) (key string, err error) {
 		return "", e
 	}
 	return ask("API key:")
+}
+func PromptMode() (func(), bool) {
+	fd := os.Stdin.Fd()
+	var old syscall.Termios
+	if terminalMode(fd, readTermios, &old) != nil {
+		return nil, false
+	}
+	raw := old
+	raw.Lflag &^= syscall.ICANON | syscall.ECHO | syscall.ECHONL
+	raw.Iflag &^= syscall.ICRNL | syscall.INLCR | syscall.IGNCR
+	raw.Cc[syscall.VMIN] = 1
+	raw.Cc[syscall.VTIME] = 0
+	if terminalMode(fd, writeTermios, &raw) != nil {
+		return nil, false
+	}
+	return func() { terminalMode(fd, writeTermios, &old) }, true
 }

@@ -142,6 +142,9 @@ func post(ctx context.Context, url, session string, data Object) ([]byte, string
 	return b, res.Header.Get("Mcp-Session-Id"), nil
 }
 func (a *Agent) hook(ctx context.Context, event string, payload Object) error {
+	if a.Tools.PlanOnly {
+		return nil
+	}
 	for _, h := range a.Config.Hooks[event] {
 		kind := "http"
 		if h.Command != "" {
@@ -198,6 +201,9 @@ func (a *Agent) hook(ctx context.Context, event string, payload Object) error {
 }
 
 type remote struct {
+	init               json.RawMessage
+	resources          bool
+	specs              []provider.Tool
 	url, session, name string
 	peer               *stdioPeer
 }
@@ -233,26 +239,52 @@ func (r *remote) rpc(ctx context.Context, method string, params Object) (json.Ra
 	return msg.Result, nil
 }
 func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
-	a.remote = map[string]*remote{}
+	if a.remote == nil {
+		a.remote = map[string]*remote{}
+	}
+	if a.servers == nil {
+		a.servers = map[string]*remote{}
+	}
 	var all []provider.Tool
 	servers := a.Config.ServerList()
 	for server := range servers {
-		init := Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.4"}}
-		r := remote{url: a.Config.Servers[server]}
-		if local, ok := a.Config.Stdio[server]; ok {
-			if a.Tools.Mode == "read-only" || a.Tools.PlanOnly {
+		if a.Tools.PlanOnly || a.Tools.Mode == "read-only" {
+			continue
+		}
+		if cached := a.servers[server]; cached != nil {
+			if cached.peer == nil || !cached.peer.offline {
+				all = append(all, cached.specs...)
 				continue
 			}
+			for _, spec := range cached.specs {
+				delete(a.remote, spec.Name)
+			}
+			delete(a.servers, server)
+		}
+		init := Object{"protocolVersion": "2025-03-26", "capabilities": Object{}, "clientInfo": Object{"name": "slim-cdx", "version": "0.178.0-slim.5"}}
+		r := remote{url: a.Config.Servers[server]}
+		if local, ok := a.Config.Stdio[server]; ok {
 			var e error
 			r, e = a.connect(ctx, local, init)
 			if e != nil {
 				return nil, fmt.Errorf("MCP %s: %w", server, e)
 			}
-		} else if _, e := r.rpc(ctx, "initialize", init); e != nil {
-			return nil, e
+		} else {
+			var e error
+			r.init, e = r.rpc(ctx, "initialize", init)
+			if e != nil {
+				return nil, e
+			}
 		}
 		if _, e := r.rpc(ctx, "notifications/initialized", Object{}); e != nil {
 			return nil, e
+		}
+		var meta struct{ Capabilities Object }
+		json.Unmarshal(r.init, &meta)
+		_, r.resources = meta.Capabilities["resources"]
+		a.servers[server] = &r
+		if r.resources && meta.Capabilities["tools"] == nil {
+			continue
 		}
 		b, e := r.rpc(ctx, "tools/list", Object{})
 		if e != nil {
@@ -272,8 +304,9 @@ func (a *Agent) discover(ctx context.Context) ([]provider.Tool, error) {
 			client := r
 			client.name = tool.Name
 			a.remote[name] = &client
-			all = append(all, provider.Tool{Name: name, Description: tool.Description, Schema: tool.InputSchema})
+			r.specs = append(r.specs, provider.Tool{Name: name, Description: tool.Description, Schema: tool.InputSchema})
 		}
+		all = append(all, r.specs...)
 	}
 	// Keep the tools prefix stable even when server iteration order changes.
 	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })

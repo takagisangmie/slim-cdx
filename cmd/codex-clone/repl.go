@@ -17,10 +17,10 @@ import (
 )
 
 type checkpoint struct {
-	thread      *agent.Thread
-	files       tools.Changes
-	plan        []any
-	explanation string
+	Thread      *agent.Thread
+	Files       tools.Changes
+	Plan        []any
+	Explanation string
 }
 type history []checkpoint
 
@@ -37,10 +37,19 @@ func (h *history) capture(a *agent.Agent, run func() error) error {
 		if len(*h) > 20 {
 			*h = append(history{}, (*h)[len(*h)-20:]...)
 		}
+		if err := a.Save(); err != nil {
+			return errors.Join(e, err)
+		}
+		if err := h.persist(a); err != nil {
+			return errors.Join(e, err)
+		}
 	}
 	return e
 }
 func (h *history) rewind(a *agent.Agent, value string) error {
+	if len(*h) == 0 {
+		return errors.New("No checkpoints to rewind in this thread.")
+	}
 	n := 1
 	if value != "" {
 		n, _ = strconv.Atoi(value)
@@ -52,17 +61,20 @@ func (h *history) rewind(a *agent.Agent, value string) error {
 	c := (*h)[start]
 	var files []tools.Changes
 	for _, step := range (*h)[start:] {
-		files = append(files, step.files)
+		files = append(files, step.Files)
 	}
 	if err := a.Tools.Rewind(files); err != nil {
 		return err
 	}
-	a.Thread = c.thread
-	a.Tools.Plan = c.plan
-	a.Tools.Explanation = c.explanation
+	a.Thread = c.Thread
+	a.Tools.Plan = c.Plan
+	a.Tools.Explanation = c.Explanation
 	*h = (*h)[:start]
 	if err := a.Save(); err != nil {
 		return err
+	}
+	if e := h.persist(a); e != nil {
+		return e
 	}
 	printJSON(agent.Object{"rewound": n, "thread": a.Thread.ID})
 	return nil
@@ -70,11 +82,11 @@ func (h *history) rewind(a *agent.Agent, value string) error {
 func inlineFiles(t *tools.Tools, line string, attachments ...*[]provider.Block) (string, error) {
 	var extra strings.Builder
 	seen := map[string]bool{}
-	for _, word := range strings.Fields(line) {
-		if !strings.HasPrefix(word, "@") || len(word) < 2 {
-			continue
-		}
-		name := strings.TrimRight(word[1:], ",;:!?")
+	refs, err := references(line)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range refs {
 		if name == "" || seen[name] {
 			continue
 		}
@@ -179,6 +191,7 @@ func runInput(ctx context.Context, a *agent.Agent, line string) error {
 }
 func changeThread(ctx context.Context, a *agent.Agent, auth *security.Auth, path, k, value string) error {
 	thread := agent.NewThread()
+	thread.PlanOnly = a.Tools.PlanOnly
 	switch k {
 	case "/resume", "/fork":
 		if k == "/fork" && value == "" {
@@ -221,11 +234,12 @@ func changeThread(ctx context.Context, a *agent.Agent, auth *security.Auth, path
 			thread = thread.Fork()
 		}
 	}
+	thread.PlanOnly = thread.PlanOnly || a.Tools.PlanOnly
 	a.Switch(ctx, thread)
 	if e := a.Save(); e != nil {
 		return e
 	}
-	printJSON(agent.Object{"thread": thread.ID, "parent": thread.Parent})
+	printJSON(agent.Object{"thread": thread.ID, "parent": thread.Parent, "plan_only": thread.PlanOnly, "model": a.Model, "sandbox": a.Tools.Mode, "messages": len(thread.Messages)})
 	return nil
 }
 
@@ -301,4 +315,55 @@ func interruptible(parent context.Context, interrupts <-chan os.Signal, a *agent
 		return errors.New("Interrupted. Ready for another prompt.")
 	}
 	return err
+}
+func panel(a *agent.Agent, k, value string) error {
+	switch k {
+	case "/branches":
+		all, e := agent.Threads(a.Tools.Root)
+		if e != nil {
+			return e
+		}
+		rows := []agent.Object{}
+		for _, v := range all {
+			rows = append(rows, agent.Object{"id": v.ID, "parent": v.Parent, "current": v.ID == a.Thread.ID, "messages": len(v.Messages), "plan_only": v.PlanOnly, "updated": v.Updated})
+		}
+		printJSON(rows)
+	case "/history", "/export":
+		var transcript strings.Builder
+		fmt.Fprintf(&transcript, "# Thread %s\n", a.Thread.ID)
+		if a.Thread.Checkpoint != "" {
+			fmt.Fprintln(&transcript, a.Thread.Checkpoint)
+		}
+		for _, m := range a.Thread.Messages {
+			if text := m.Plain(); text != "" {
+				fmt.Fprintf(&transcript, "\n## %s\n%s\n", m.Role, text)
+			}
+		}
+		text := plain(security.Redact(transcript.String()))
+		if k == "/history" {
+			fmt.Print(text)
+			return nil
+		}
+		if a.Tools.PlanOnly || a.Tools.Mode == "read-only" {
+			return fmt.Errorf("export disabled in read-only mode")
+		}
+		if value == "" {
+			value = "thread-" + a.Thread.ID + ".md"
+		}
+		p, e := a.Tools.Writable(strings.Trim(value, "\"'"))
+		if e != nil {
+			return e
+		}
+		f, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return e
+		}
+		_, e = f.WriteString(text)
+		e = errors.Join(e, f.Close())
+		if e == nil {
+			fmt.Println("Exported", security.Redact(p))
+		}
+		return e
+	}
+	return nil
 }

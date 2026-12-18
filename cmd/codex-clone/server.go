@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 )
 
 type rpcRequest struct {
+	Key     string          `json:"idempotencyKey"`
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method"`
@@ -82,7 +84,7 @@ func (t *liveTurn) run(ctx context.Context, a *agent.Agent, prompt string) {
 	defer stop()
 	a.Events = t
 	a.NextTurnID = t.id
-	_, err := a.Run(ctx, prompt, false)
+	err := tracked(a, func() error { _, e := a.Run(ctx, prompt, false); return e })
 	status := "completed"
 	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 		status = "interrupted"
@@ -143,6 +145,12 @@ func serve(ctx context.Context, r io.Reader, w io.Writer, base *agent.Agent) err
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	initialized := false
+	type receipt struct {
+		hash  [32]byte
+		value any
+	}
+	receipts := map[string]receipt{}
+	var order []string
 	for scanner.Scan() {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -168,24 +176,65 @@ func serve(ctx context.Context, r io.Reader, w io.Writer, base *agent.Agent) err
 		if thread == "" {
 			thread = tools.Str(p, "thread_id")
 		}
+		key := req.Key
+		for _, k := range []string{"idempotencyKey", "idempotency_key", "requestId"} {
+			if key == "" {
+				key = tools.Str(p, k)
+			}
+		}
+		switch req.Method {
+		case "thread/start", "thread/fork", "thread/resume", "turn/start", "turn/interrupt":
+		default:
+			key = ""
+		}
+		var hash [32]byte
+		if key != "" {
+			if len(key) > 256 {
+				s.fail(id, -32602, "Idempotency key too long")
+				continue
+			}
+			key = req.Method + "\x00" + key
+			hash = sha256.Sum256([]byte(tools.JSON(p)))
+			if old, ok := receipts[key]; ok {
+				if old.hash != hash {
+					s.fail(id, -32602, "Idempotency key reused with different parameters")
+				} else {
+					s.reply(id, old.value)
+				}
+				continue
+			}
+		}
+		record := func(v any) {
+			if key != "" {
+				if len(order) >= 256 {
+					delete(receipts, order[0])
+					order = order[1:]
+				}
+				receipts[key] = receipt{hash, v}
+				order = append(order, key)
+			}
+		}
+		reply := func(v any) { record(v); s.reply(id, v) }
 		switch req.Method {
 		case "initialize":
 			initialized = true
-			s.reply(id, agent.Object{"serverInfo": agent.Object{"name": "slim-cdx", "version": version}, "capabilities": agent.Object{"interrupt": true}})
-		case "thread/start":
-			model := tools.Str(p, "model")
-			if model == "" {
-				model = base.Model
-			}
-			t := base.Tools
-			a := &agent.Agent{Tools: &tools.Tools{Root: t.Root, Mode: t.Mode, Extra: t.Extra, AllowFetch: t.AllowFetch}, Client: base.Client, Model: model, Config: base.Config, Effort: base.Effort, Approval: base.Approval, Thread: agent.NewThread(), Team: agent.NewTeam(ctx), Ephemeral: base.Ephemeral}
-			if e := a.Save(); e != nil {
-				a.Team.Close()
-				s.fail(id, -32603, e.Error())
+			reply(agent.Object{"serverInfo": agent.Object{"name": "slim-cdx", "version": version}, "capabilities": agent.Object{"interrupt": true, "methods": methods, "idempotencyKey": true, "notifications": []string{"item/started", "item/completed", "turn/completed"}}})
+		case "model/list":
+			reply(agent.Object{"data": []agent.Object{{"id": base.Model, "model": base.Model, "displayName": base.Model, "isDefault": true, "provider": base.Client.Provider}}, "nextCursor": nil})
+		case "thread/start", "thread/resume", "thread/fork":
+			s.mu.Lock()
+			busy := s.active != nil && s.active.thread == thread
+			s.mu.Unlock()
+			if busy {
+				s.fail(id, -32001, "Thread is busy")
 				continue
 			}
-			s.agents[a.Thread.ID] = a
-			s.reply(id, agent.Object{"thread": agent.Object{"id": a.Thread.ID, "model": a.Model, "cwd": t.Root}, "threadId": a.Thread.ID})
+			a, e := s.openThread(base, req.Method, thread, tools.Str(p, "model"))
+			if e != nil {
+				s.fail(id, -32602, e.Error())
+				continue
+			}
+			reply(agent.Object{"thread": agent.Object{"id": a.Thread.ID, "parent": a.Thread.Parent, "parentThreadId": a.Thread.Parent, "model": a.Model, "cwd": a.Tools.Root, "plan_only": a.Tools.PlanOnly, "messages": len(a.Thread.Messages), "sandbox": a.Tools.Mode}, "threadId": a.Thread.ID})
 		case "thread/list":
 			ids := map[string]bool{}
 			if !base.Ephemeral {
@@ -228,7 +277,7 @@ func serve(ctx context.Context, r io.Reader, w io.Writer, base *agent.Agent) err
 			turn := &liveTurn{server: s, thread: thread, id: rand.Text(), cancel: cancel, done: make(chan struct{})}
 			s.active = turn
 			s.mu.Unlock()
-			s.reply(id, agent.Object{"turn": agent.Object{"id": turn.id, "status": "inProgress"}, "turnId": turn.id})
+			reply(agent.Object{"turn": agent.Object{"id": turn.id, "status": "inProgress"}, "turnId": turn.id})
 			go turn.run(sub, a, prompt)
 		case "turn/interrupt":
 			s.mu.Lock()
@@ -243,6 +292,7 @@ func serve(ctx context.Context, r io.Reader, w io.Writer, base *agent.Agent) err
 				continue
 			}
 			active.cancel()
+			record(agent.Object{})
 			s.sendLocked(agent.Object{"id": id, "result": agent.Object{}})
 			s.mu.Unlock()
 		case "shutdown":
@@ -255,4 +305,63 @@ func serve(ctx context.Context, r io.Reader, w io.Writer, base *agent.Agent) err
 		}
 	}
 	return scanner.Err()
+}
+
+var methods = []string{"initialize", "thread/start", "thread/list", "thread/resume", "thread/fork", "model/list", "turn/start", "turn/interrupt", "shutdown"}
+
+func (s *appServer) openThread(base *agent.Agent, method, id, model string) (*agent.Agent, error) {
+	t := base.Tools
+	thread := agent.NewThread()
+	mode, approval, effort := t.Mode, base.Approval, base.Effort
+	if method != "thread/start" {
+		if id == "" {
+			return nil, fmt.Errorf("threadId required")
+		}
+		if live := s.agents[id]; live != nil {
+			if method == "thread/resume" {
+				return live, nil
+			}
+			thread = live.Thread
+		} else {
+			if base.Ephemeral {
+				return nil, fmt.Errorf("unknown ephemeral thread")
+			}
+			saved, e := agent.Load(t.Root, id)
+			if e != nil {
+				return nil, e
+			}
+			thread = saved
+		}
+		if thread.Provider != "" && thread.Provider != base.Client.Provider {
+			return nil, fmt.Errorf("restart app-server with the saved provider")
+		}
+		if model == "" {
+			model = thread.Model
+		}
+		effort = thread.Effort
+		// A persisted snapshot cannot expand the host's filesystem grants.
+		rank := map[string]int{"read-only": 1, "workspace-write": 2, "danger-full-access": 3}
+		if thread.Sandbox != "" && rank[thread.Sandbox] < rank[mode] {
+			mode = thread.Sandbox
+		}
+		if approval != "never" && approval != "untrusted" && thread.Approval != "" {
+			approval = thread.Approval
+		}
+		if e := (options{mode: mode, approval: approval}).validate(); e != nil {
+			return nil, e
+		}
+		if method == "thread/fork" {
+			thread = thread.Fork()
+		}
+	}
+	if model == "" {
+		model = base.Model
+	}
+	a := &agent.Agent{Tools: &tools.Tools{Root: t.Root, Mode: mode, PlanOnly: t.PlanOnly || thread.PlanOnly, Extra: t.Extra, AllowFetch: t.AllowFetch}, Client: base.Client, Model: model, Config: base.Config, Effort: effort, Approval: approval, Thread: thread, Team: agent.NewTeam(s.ctx), Ephemeral: base.Ephemeral}
+	if e := a.Save(); e != nil {
+		a.Team.Close()
+		return nil, e
+	}
+	s.agents[thread.ID] = a
+	return a, nil
 }

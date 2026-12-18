@@ -43,7 +43,7 @@ func (m *member) view() Object {
 func (g *Team) List() []Object {
 	g.Lock()
 	defer g.Unlock()
-	var out []Object
+	out := []Object{}
 	for _, m := range g.members {
 		out = append(out, m.view())
 	}

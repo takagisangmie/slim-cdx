@@ -19,6 +19,8 @@ import (
 )
 
 type Agent struct {
+	grants                   map[[32]byte]bool
+	servers                  map[string]*remote
 	NextTurnID               string
 	peers                    []*stdioPeer
 	Images                   []provider.Block
@@ -47,7 +49,8 @@ type Agent struct {
 }
 
 func (a *Agent) approve(q string) bool {
-	return a.Approval != "never" && a.Tools.Approve != nil && a.Tools.Approve(q)
+	_, e := a.consent(q, false)
+	return e == nil
 }
 func (a *Agent) emit(kind string, data Object) error {
 	if a.Team != nil {
@@ -89,14 +92,14 @@ func (a *Agent) emit(kind string, data Object) error {
 	return e
 }
 func (a *Agent) Save() error {
+	a.Thread.Settings = Settings{PlanOnly: a.Tools.PlanOnly, Provider: a.Client.Provider, Model: a.Model, Effort: a.Effort, Sandbox: a.Tools.Mode, Approval: a.Approval, AddDirs: append([]string{}, a.Tools.Extra...)}
 	if a.Ephemeral {
 		return nil
 	}
-	a.Thread.Settings = Settings{Provider: a.Client.Provider, Model: a.Model, Effort: a.Effort, Sandbox: a.Tools.Mode, Approval: a.Approval, AddDirs: append([]string{}, a.Tools.Extra...)}
 	return a.Thread.Save(a.Tools.Root)
 }
-func (a *Agent) Compact() error {
-	a.Thread.Compact()
+func (a *Agent) Compact(focus ...string) error {
+	a.Thread.Compact(focus...)
 	if e := a.emit("thread.compacted", Object{"checkpoint": a.Thread.Checkpoint}); e != nil {
 		return e
 	}
@@ -126,20 +129,31 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 	if b.InputError != "" {
 		return "", errors.New(b.InputError)
 	}
+	if b.Name == "list_mcp_resources" || b.Name == "read_mcp_resource" {
+		method := "resources/list"
+		if b.Name == "read_mcp_resource" {
+			method = "resources/read"
+		}
+		b.Input = Object{"name": method, "arguments": b.Input}
+		b.Name = "mcp_call"
+	}
 	if b.Name == "mcp_call" {
-		if _, e := a.authorize(b.Name, b.Input); e != nil {
+		_, input, e := a.reviewInput(b.Name, b.Input)
+		b.Input = input
+		if e != nil {
 			return "", e
 		}
 		if tools.Str(b.Input, "name") == "" {
-			return tools.JSON(a.remoteSpecs), nil
+			return tools.JSON(Object{"tools": a.remoteSpecs, "servers": a.MCPStatus()}), nil
 		}
 		b.Name = tools.Str(b.Input, "name")
-		if a.remote[b.Name] == nil {
+		if a.remote[b.Name] == nil && b.Name != "resources/list" && b.Name != "resources/read" {
 			return "", fmt.Errorf("unknown MCP tool")
 		}
 		b.Input, _ = b.Input["arguments"].(Object)
 	}
-	approved, e := a.authorize(b.Name, b.Input)
+	approved, input, e := a.reviewInput(b.Name, b.Input)
+	b.Input = input
 	if e != nil {
 		return "", e
 	}
@@ -166,6 +180,8 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 		}
 	case teamTool(b.Name):
 		result, e = a.collaborate(ctx, b.Name, b.Input)
+	case b.Name == "resources/list" || b.Name == "resources/read":
+		result, e = a.resource(ctx, b.Name, b.Input)
 	case a.remote[b.Name] != nil:
 		if a.Tools.PlanOnly || a.Tools.Mode == "read-only" {
 			return "", fmt.Errorf("remote calls disabled in read-only mode")
@@ -173,9 +189,6 @@ func (a *Agent) call(ctx context.Context, b provider.Block) (string, error) {
 		r := a.remote[b.Name]
 		var data json.RawMessage
 		data, e = r.rpc(ctx, "tools/call", Object{"name": r.name, "arguments": b.Input})
-		if e != nil && r.peer != nil {
-			a.CloseMCP()
-		}
 		result = string(data)
 	default:
 		result, e = a.Tools.RunWithPolicy(ctx, b.Name, b.Input, a.Approval, approved)
@@ -228,7 +241,7 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			a.emit("turn.failed", data)
 		}
 	}()
-	if err = a.emit("thread.started", Object{"parent": a.Thread.Parent}); err != nil {
+	if err = a.emit("thread.started", Object{"parent": a.Thread.Parent, "plan_only": a.Tools.PlanOnly, "sandbox": a.Tools.Mode, "model": a.Model, "messages": len(a.Thread.Messages)}); err != nil {
 		return
 	}
 	if err = a.emit("turn.started", Object{"prompt": prompt}); err != nil {
@@ -258,6 +271,7 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 	user.Content = append(user.Content, images...)
 	t.Messages = append(t.Messages, user)
 	correcting := false
+	var repeats repetition
 	for step := 0; step < 64; step++ {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -323,6 +337,8 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			return "", fmt.Errorf("output schema correction returned tool calls")
 		}
 		outputs := Message{Role: "user"}
+		var reminder string
+		halt := false
 		for _, b := range result.Message.Content {
 			if b.Type != "tool_use" {
 				continue
@@ -336,9 +352,28 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			if b.Name != "apply_patch" && b.Name != "update_plan" {
 				a.progress(b, "")
 			}
-			v, callerr := a.call(ctx, b)
+			msg, stop := repeats.observe(b)
+			if msg != "" {
+				if err = a.warn(Object{"code": "repeated_tool_call", "message": msg, "tool": b.Name, "count": repeats.count}); err != nil {
+					return
+				}
+				if repeats.count == 12 {
+					reminder = msg
+				}
+			}
+			halt = halt || stop
+			var v string
+			var callerr error
+			if halt {
+				callerr = errors.New("repeated_tool_call: execution stopped")
+			} else {
+				v, callerr = a.call(ctx, b)
+			}
 			if callerr != nil {
 				v = "Tool error: " + callerr.Error()
+			}
+			if msg != "" {
+				v += "\n" + msg
 			}
 			v = security.Redact(v)
 			if b.Name == "apply_patch" || b.Name == "update_plan" {
@@ -395,9 +430,15 @@ func (a *Agent) turnWithRecovery(ctx context.Context, prompt string, remaining *
 			err = a.emit("turn.completed", completed)
 			return
 		}
+		if reminder != "" {
+			outputs.Content = append(outputs.Content, provider.Block{Type: "text", Text: reminder})
+		}
 		outputs.Content = append(outputs.Content, a.viewed...)
 		a.viewed = nil
 		t.Messages = append(t.Messages, outputs)
+		if halt {
+			return "", errors.Join(errors.New("repeated_tool_call: more than 12 consecutive identical calls"), a.Save())
+		}
 		if err = a.Save(); err != nil {
 			return
 		}

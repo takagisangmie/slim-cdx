@@ -19,6 +19,7 @@ import (
 type Object = provider.Object
 type Message = provider.Message
 type Settings struct {
+	PlanOnly bool     `json:"plan_only"`
 	Model    string   `json:"model"`
 	Provider string   `json:"provider"`
 	Effort   string   `json:"effort"`
@@ -80,8 +81,8 @@ func clip(s string, n int) string {
 	}
 	return s[:n]
 }
-func (t *Thread) Compact() {
-	if len(t.Messages) == 0 {
+func (t *Thread) Compact(focus ...string) {
+	if len(t.Messages) == 0 && strings.TrimSpace(strings.Join(focus, " ")) == "" {
 		return
 	}
 	// Retain only the latest call with its results during long-running turns.
@@ -115,6 +116,19 @@ func (t *Thread) Compact() {
 		lines = append(lines, s)
 	}
 	var b strings.Builder
+	if f := strings.TrimSpace(strings.Join(focus, " ")); f != "" {
+		b.WriteString("Focus: " + clip(f, 500) + "\n")
+		for i := end - 1; i >= 0 && b.Len() < 3000; i-- {
+			for _, line := range strings.Split(t.Messages[i].Plain(), "\n") {
+				if strings.Contains(strings.ToLower(line), strings.ToLower(f)) {
+					b.WriteString(clip(line, 500) + "\n")
+					if b.Len() >= 3000 {
+						break
+					}
+				}
+			}
+		}
+	}
 	b.WriteString(clip(t.Checkpoint, 2000))
 	for j := len(lines) - 1; j >= 0; j-- {
 		b.WriteString("\n" + lines[j])
@@ -272,7 +286,7 @@ func Skills(root string) []Skill {
 	if override := os.Getenv("CODEX_SKILLS_DIR"); override != "" {
 		dirs = filepath.SplitList(override)
 	}
-	var skills []Skill
+	skills := []Skill{}
 	seen := map[string]bool{}
 	for _, base := range dirs {
 		entries, _ := os.ReadDir(base)

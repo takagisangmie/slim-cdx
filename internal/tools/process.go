@@ -19,6 +19,14 @@ type PipeProcess struct {
 	once sync.Once
 }
 
+func (p *PipeProcess) Exited() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
 func (p *PipeProcess) Close() {
 	p.once.Do(func() { p.kill(); p.In.Close(); p.Out.Close() })
 	<-p.done

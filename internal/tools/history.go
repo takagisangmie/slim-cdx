@@ -2,14 +2,14 @@ package tools
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slim/internal/security"
 )
 
-// Changes lives only in the current REPL. Never serialize file contents into
-// model messages or the thread log.
+// Changes may be persisted privately, never in the event log or model context.
 type Changes map[string]replacement
 
 func (t *Tools) record(w replacement) {
@@ -153,4 +153,41 @@ func (t *Tools) Rewind(history []Changes) error {
 		writes = append(writes, replacement{path: p, old: w.new, new: w.old, exists: !w.remove, remove: !w.exists, mode: w.original, original: w.mode})
 	}
 	return commit(writes)
+}
+
+type storedChange struct {
+	Before, After    []byte
+	Existed, Removed bool
+	Mode, Original   os.FileMode
+}
+
+func (c Changes) MarshalJSON() ([]byte, error) {
+	disk := make(map[string]storedChange, len(c))
+	budget := 24 << 20
+	for path, w := range c {
+		budget -= len(w.old) + len(w.new)
+		if budget < 0 || len(w.old) > 4<<20 || len(w.new) > 4<<20 {
+			return nil, fmt.Errorf("checkpoint exceeds file budget")
+		}
+		if security.Redact(string(w.old)) != string(w.old) || security.Redact(string(w.new)) != string(w.new) {
+			return nil, fmt.Errorf("checkpoint contains an active credential")
+		}
+		disk[path] = storedChange{w.old, w.new, w.exists, w.remove, w.mode, w.original}
+	}
+	return json.Marshal(disk)
+}
+func (c *Changes) UnmarshalJSON(b []byte) error {
+	var disk map[string]storedChange
+	if e := json.Unmarshal(b, &disk); e != nil {
+		return e
+	}
+	v := Changes{}
+	for path, w := range disk {
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(w.Before) > 4<<20 || len(w.After) > 4<<20 {
+			return fmt.Errorf("invalid checkpoint file")
+		}
+		v[path] = replacement{path: path, old: w.Before, new: w.After, exists: w.Existed, remove: w.Removed, mode: w.Mode.Perm(), original: w.Original.Perm()}
+	}
+	*c = v
+	return nil
 }

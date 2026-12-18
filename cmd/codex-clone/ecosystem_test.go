@@ -99,7 +99,8 @@ func TestServerLifecycle(t *testing.T) {
 	if id == "" || !strings.Contains(tools.JSON(request(3, "thread/list", nil)), id) {
 		t.Fatal(id)
 	}
-	turn := request(4, "turn/start", agent.Object{"threadId": id, "input": []any{agent.Object{"type": "text", "text": "inspect"}}})
+	params := agent.Object{"threadId": id, "idempotencyKey": "inspect-once", "input": []any{agent.Object{"type": "text", "text": "inspect"}}}
+	turn := request(4, "turn/start", params)
 	started, completed := 0, 0
 	for {
 		ev := read()
@@ -128,6 +129,9 @@ func TestServerLifecycle(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Join(root, "denied.txt")); !os.IsNotExist(e) {
 		t.Fatal("write escaped")
+	}
+	if replay := request(41, "turn/start", params); replay["turnId"] != turn["turnId"] || calls.Load() != 2 {
+		t.Fatal("turn replayed", replay)
 	}
 	turn = request(5, "turn/start", agent.Object{"threadId": id, "prompt": "long"})
 	if read()["method"] != "item/started" {

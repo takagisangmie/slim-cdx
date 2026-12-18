@@ -20,11 +20,12 @@ import (
 	"strings"
 )
 
-const version = "0.178.0-slim.4"
+const version = "0.178.0-slim.5"
 
 var help = "slim-cdx " + version + `
   exec|review [flags] [prompt]    prompt also accepted via stdin or -p
   [exec] resume|fork [--last|THREAD_ID] [prompt]    threads list
+  --continue [prompt]  resume the last thread
   review [--uncommitted | --base BRANCH | --commit SHA] [focus]
   -i, --image PATH  attach a local image (repeatable, 5 MiB each)
   app-server        JSON-RPC 2.0 over stdin/stdout
@@ -34,6 +35,7 @@ var help = "slim-cdx " + version + `
   REPL: /goal OBJECTIVE|status|clear  /persistent  /status  /cost  /model
         /approvals /sandbox /diff /review /compact /plan /init /resume /fork
         /clear /mcp /skills /rewind [N] @path !cmd
+        /help /history /branches /export [file] /compact [focus] /statusbar
   auth login|status|logout [--global]   skills    doctor
   mcp add NAME URL | mcp list | mcp remove NAME
   --provider responses|openai|anthropic --base-url URL --api-key KEY --model MODEL
@@ -95,6 +97,9 @@ func parse(args []string) (options, error) {
 		switch k {
 		case "--uncommitted":
 			v.explicit[k] = true
+		case "--continue":
+			v.explicit[k] = true
+			v.last = true
 		case "--last":
 			v.last = true
 		case "--json":
@@ -226,6 +231,13 @@ func run(ctx context.Context, args []string) error {
 	}
 	cmd := "repl"
 	rest := v.args
+	if v.explicit["--continue"] {
+		if len(rest) > 0 && rest[0] == "exec" {
+			rest = append([]string{"exec", "resume"}, rest[1:]...)
+		} else if len(rest) == 0 || rest[0] != "resume" {
+			rest = append([]string{"resume"}, rest...)
+		}
+	}
 	if len(rest) > 0 {
 		cmd, rest = rest[0], rest[1:]
 	} else if v.prompt != "" {
@@ -290,7 +302,7 @@ func run(ctx context.Context, args []string) error {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
 	}
-	t := &tools.Tools{Root: root, Mode: v.mode}
+	t := &tools.Tools{Root: root, Mode: v.mode, PlanOnly: thread.PlanOnly}
 	defer t.Sessions.Close()
 	for _, extra := range v.extra {
 		p, e := directory(extra)
@@ -437,12 +449,18 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "resume", "fork":
+		if !v.events && (interactive || t.PlanOnly) && !(cmd == "fork" && len(rest) == 0 && v.prompt == "") {
+			fmt.Fprintf(os.Stderr, "%s %s | %d messages | %s | %s | approval=%s | plan_only=%t | session approvals reset\n", cmd, thread.ID, len(thread.Messages), security.Redact(a.Model), t.Mode, a.Approval, t.PlanOnly)
+		}
+		if t.PlanOnly && v.output != "" {
+			return errors.New("Plan mode prevents writing -o output")
+		}
 		if !nested && len(rest) == 0 && v.prompt == "" && v.goal == "" {
 			if cmd == "fork" {
 				if e = a.Save(); e != nil {
 					return e
 				}
-				printJSON(agent.Object{"id": thread.ID, "parent": thread.Parent})
+				printJSON(agent.Object{"id": thread.ID, "parent": thread.Parent, "plan_only": t.PlanOnly, "messages": len(thread.Messages)})
 				return nil
 			}
 			cmd = "repl"
@@ -468,9 +486,6 @@ func run(ctx context.Context, args []string) error {
 	stat, _ := os.Stdin.Stat()
 	if cmd == "repl" || stat != nil && stat.Mode()&os.ModeCharDevice != 0 {
 		t.Ask = ask
-		if cmd == "repl" || a.Approval != "never" {
-			t.Approve = func(q string) bool { s, e := ask(q + " [y/N]"); return e == nil && (s == "y" || s == "yes") }
-		}
 	}
 	for _, path := range v.images {
 		block, err := t.Image(path)
@@ -480,7 +495,7 @@ func run(ctx context.Context, args []string) error {
 		a.Images = append(a.Images, block)
 	}
 	if cmd == "repl" {
-		return repl(ctx, a, auth, paths[0], ask)
+		return repl(ctx, a, auth, paths[0], promptReader(input, t, ask, v.events))
 	}
 	prompt := strings.TrimSpace(strings.Join(append([]string{v.prompt}, rest...), " "))
 	piped := stat != nil && stat.Mode()&os.ModeCharDevice == 0
@@ -545,7 +560,7 @@ func run(ctx context.Context, args []string) error {
 	if emptyReview {
 		answer, e = a.EmptyReview()
 	} else {
-		answer, e = a.Run(ctx, prompt, cmd == "exec")
+		e = tracked(a, func() error { var err error; answer, err = a.Run(ctx, prompt, cmd == "exec"); return err })
 	}
 	if e != nil {
 		return e
@@ -580,8 +595,16 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			fmt.Fprintln(os.Stderr, security.Redact(e.Error()))
 		}
 	}
+	st, _ := os.Stdin.Stat()
+	showStatus := st != nil && st.Mode()&os.ModeCharDevice != 0 && a.Events == nil && os.Getenv("CODEX_NO_STATUS") == ""
+	report(checkpoints.load(a))
 	for {
-		line, e := ask("codex>")
+		prompt := "codex>"
+		if showStatus {
+			u := a.Thread.Total()
+			prompt = fmt.Sprintf("[%s | %s | plan=%t | %d tokens] codex>", a.Model, a.Tools.Mode, a.Tools.PlanOnly, u.Input+u.Output)
+		}
+		line, e := ask(prompt)
 		if e == io.EOF {
 			return nil
 		}
@@ -599,6 +622,14 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 		switch k {
 		case "":
 			continue
+		case "/statusbar":
+			showStatus = value == "on" || value == "" && !showStatus
+			fmt.Println("Status bar", showStatus)
+		case "/help":
+			fmt.Println(help)
+			fmt.Println(commands)
+		case "/history", "/branches", "/export":
+			report(panel(a, k, value))
 		case "/exit":
 			return nil
 		case "/approvals", "/sandbox":
@@ -613,14 +644,37 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 					report(e)
 					continue
 				}
-				a.CloseMCP()
-				a.Tools.Sessions.Reset()
+				a.ResetApprovals()
+				a.Interrupt(ctx)
 				a.Tools.Mode, a.Approval = v.mode, v.approval
 				report(a.Save())
 			}
 			printJSON(agent.Object{"sandbox": a.Tools.Mode, "approval": a.Approval})
 		case "/mcp":
-			printJSON(a.Config.ServerList())
+			args := strings.Fields(value)
+			if len(args) == 0 {
+				printJSON(a.MCPStatus())
+				continue
+			}
+			var server, uri string
+			switch {
+			case args[0] == "resources" && len(args) <= 2:
+				if len(args) == 2 {
+					server = args[1]
+				}
+			case args[0] == "read" && len(args) == 3:
+				server, uri = args[1], args[2]
+			default:
+				report(errors.New("/mcp resources [server] or /mcp read server URI. Prompts and OAuth discovery are unavailable."))
+				continue
+			}
+			report(interruptible(ctx, interrupts, a, func(ctx context.Context) error {
+				out, e := a.Resources(ctx, server, uri)
+				if e == nil {
+					fmt.Println(plain(security.Redact(out)))
+				}
+				return e
+			}))
 		case "/cost":
 			spending, e := a.Spending()
 			if e != nil {
@@ -632,7 +686,7 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			if e = changeThread(ctx, a, &auth, path, k, value); e != nil {
 				report(e)
 			} else {
-				checkpoints = nil
+				report(checkpoints.load(a))
 			}
 		case "/rewind":
 			report(checkpoints.rewind(a, value))
@@ -689,14 +743,19 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 			}
 			fmt.Println(security.Redact(a.Effort))
 		case "/plan":
-			a.CloseMCP()
+			a.ResetApprovals()
+			a.Interrupt(ctx)
 			a.Tools.PlanOnly = !a.Tools.PlanOnly
-			fmt.Println("Plan mode", a.Tools.PlanOnly)
-		case "/compact":
-			if e = a.Compact(); e != nil {
+			if e = a.Save(); e != nil {
 				return e
 			}
-			fmt.Println("Checkpoint saved")
+			fmt.Println("Plan mode", a.Tools.PlanOnly)
+		case "/compact":
+			before := len(a.Thread.Messages)
+			if e = a.Compact(value); e != nil {
+				return e
+			}
+			fmt.Printf("Checkpoint saved (%d → %d messages, focus %q)\n", before, len(a.Thread.Messages), security.Redact(value))
 		case "/diff":
 			var diff string
 			err := interruptible(ctx, interrupts, a, func(sub context.Context) error {
@@ -731,6 +790,15 @@ func repl(ctx context.Context, a *agent.Agent, auth security.Auth, path string, 
 				return e
 			}
 		default:
+			if strings.HasPrefix(k, "//") {
+				line = line[1:]
+			} else if strings.HasPrefix(k, "/") && k != "/init" && k != "/review" || k == "/init" && value != "" {
+				report(fmt.Errorf("Unknown command %q. Try %s or /help. Use // for literal text.", k, nearest(k)))
+				continue
+			}
+			if showStatus {
+				fmt.Fprintln(os.Stderr, "Working… Ctrl+C to interrupt.")
+			}
 			report(checkpoints.capture(a, func() error {
 				return interruptible(ctx, interrupts, a, func(sub context.Context) error { return runInput(sub, a, line) })
 			}))

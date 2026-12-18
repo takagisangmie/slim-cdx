@@ -2,14 +2,14 @@
 
 [英文版](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.178.0-slim.4`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
+**`slim-cdx`（`0.178.0-slim.5`）** 是用 Go 标准库实现的零遥测单文件编码助手，对齐上游 `0.178.0`。不包含任何遥测/OTLP 上报代码，不会向任何官方服务器发送后台数据，仅通过你配置的密钥直连指定模型服务，支持 Windows、macOS 与 Linux。
 
-Windows 版为 **11.56 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.88–7.58 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
+Windows 版为 **11.64 MiB**，包含经过 SHA-256 校验的 `rg.exe`。其余四个平台为 **6.94–7.67 MiB**，可使用系统已有的 `rg`，也可直接使用内置搜索。
 
 > 同系列的三个项目
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.5`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.5`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.4`，6.9–11.6 MiB —— 零遥测 · 三种模型协议和多文件补丁）
+> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.351-slim.6`，87–121 MiB —— Node 24 SEA · 零遥测 · 技能、后台子代理、钩子和独立工作区）
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.32-slim.6`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · 零遥测 · 代理协作、步骤管理与 ACP）
+> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.178.0-slim.5`，6.9–11.6 MiB —— 零遥测 · 三种模型协议和多文件补丁）
 
 ---
 
@@ -95,7 +95,9 @@ framing = "auto"
 
 本地 MCP 服务以当前系统用户的权限运行，请只配置可信的程序和参数。工作区模式会在启动前询问，只读和计划模式会跳过本地服务。非交互客户端无法确认待审批的请求。完整访问模式仍会检查前缀规则。`mcp add` 与 `mcp remove` 修改原有工作区配置，TOML 中定义的条目应在对应文件中修改。
 
-客户端依次发送 `initialize` 和 `notifications/initialized`，通过 `tools/list` 发现工具，再复用同一进程执行 `tools/call`。自动模式先使用换行 JSON，若遇到文件结束或三秒探测超时，则重启服务并尝试 `Content-Length` 帧。启动较慢的换行服务可选 `framing = "jsonl"`，仅支持帧头的服务可选 `"content-length"`。单次调用超时为 30 秒。超时、中断或会话退出时会回收本地进程树。
+客户端依次发送 `initialize` 和 `notifications/initialized`，通过 `tools/list` 发现工具，再复用同一进程执行 `tools/call`。自动模式先使用换行 JSON，若在初始化期间遇到文件结束或三秒探测超时，则重启服务并尝试 `Content-Length` 帧。启动较慢的换行服务可选 `framing = "jsonl"`，仅支持帧头的服务可选 `"content-length"`。单次调用超时为 30 秒。超时、中断或会话退出时会回收本地进程树。
+
+`/mcp` 显示连接状态，`/mcp resources [服务名]` 列出资源，`/mcp read 服务名 URI` 读取资源。模型可使用 `mcp_call`，将 `name` 设为 `resources/list` 或 `resources/read`，并在 `arguments` 中传入 `server`，读取时还需 `uri`。标准输入输出连接断开后，该服务在本轮保持离线，下轮重新连接并刷新工具。客户端不会自动重放未收到答复的调用，再次发起前应先确认外部操作是否已经生效。
 
 `fetch_url` 默认关闭。可用 `-c allow_fetch_url=true`、同名 TOML 顶层配置或完整访问模式开启，计划模式始终禁用。只支持公开的 HTTP(S) 地址。客户端逐次检查重定向，拒绝私有及特殊地址段，拒绝同时包含公网和私网地址的解析结果，直接连接已验证的地址。读取时间上限为 20 秒，最多读取 1 MiB，移除网页脚本和样式后返回最多 32,000 字节的文本。获取的网页内容会提交给配置的模型。
 
@@ -112,7 +114,9 @@ framing = "auto"
 {"jsonrpc":"2.0","id":6,"method":"shutdown"}
 ```
 
-此轻量协议子集一次处理一个活跃轮次，线程需由当前服务器启动。除 `--ephemeral` 模式外，`thread/list` 还会显示已保存的线程编号。通知包括 `item/started`、`item/completed` 和 `turn/completed`。最终状态为 `completed`、`failed` 或 `interrupted`。中断后可继续发送新请求。服务器沿用命令行指定的工作区、沙箱和审批策略。
+服务器一次处理一个活跃轮次。`initialize` 返回可用方法列表，`model/list` 在本地列出当前配置的模型。给 `thread/resume` 或 `thread/fork` 传入 `{"threadId":"THREAD_ID"}` 可恢复或分叉已保存的线程。请使用原来的模型服务协议。文件访问范围由宿主限制，恢复和分叉都会继承计划模式。改变线程和轮次状态的请求可携带字符串 `params.idempotencyKey`。相同方法和参数重用首次成功响应，参数不同则报错。当前进程仅保留最近 256 条幂等记录。
+
+除 `--ephemeral` 模式外，`thread/list` 还会显示已保存的线程编号。通知包括 `item/started`、`item/completed` 和 `turn/completed`。最终状态为 `completed`、`failed` 或 `interrupted`。中断后可继续发送新请求。服务器沿用命令行指定的工作区、沙箱和审批策略。
 
 交互模式下按 Ctrl+C 可取消当前模型请求或命令并返回提示符。兼容终端内的补丁和 `/diff` 用绿色表示新增、红色表示删除、青色表示修改块标题。计划步骤显示 ✔、▶ 和 ○。重定向输出、设置 `NO_COLOR` 或使用 `--json` 时关闭 ANSI 样式。
 
@@ -131,13 +135,17 @@ framing = "auto"
 
 用户和项目目录下的 `.codex/rules/*.rules` 支持 `prefix_rule(pattern=["git", ["reset", "clean"]], decision="forbidden")` 等声明。前缀按命令词匹配。多来源规则累积生效，`forbidden` 优先于 `prompt`，`prompt` 优先于 `allow`。允许规则不能扩大沙箱权限。复杂命令会更保守地处理。前缀规则无法检查被调用程序内部的所有行为。
 
-`apply_patch` 会先校验所有文件与修改块，依次尝试精确匹配、忽略行尾空白、忽略两端空白，并保留上下文原有的空白。失败时报告补丁行与期望上下文，成功时按文件显示 `+新增行数/-删除行数`。单个文件采用原子替换，后续写入失败时尝试回滚已写文件。进程意外中断仍有可能打断多文件操作。
+`apply_patch` 会先校验所有文件与修改块，依次尝试精确匹配、忽略行尾空白、忽略两端空白，并保留上下文原有的空白、逐行混用的 LF 和 CRLF 以及文件末尾无换行的状态。失败时报告补丁行与期望上下文，成功时按文件显示 `+新增行数/-删除行数`。单个文件采用原子替换，后续写入失败时尝试回滚已写文件。进程意外中断仍有可能打断多文件操作。
 
 不带参数运行 `slim-cdx` 可查看流式答复和工具进度。用 `@src/cart.js` 附加工作区文本，合计上限 128 KiB。用 `!echo ready` 按当前策略运行命令。耗时工具命令会返回 `session_id`，模型可通过 `write_stdin` 发送输入或拉取增量输出。超长输出会写入可用 `read_file` 回读的文件。
 
+- `/help`、`/history`、`/branches` 和 `/export [路径]` 直接在本地执行。导出会将脱敏后的对话写入新的 Markdown 文件，默认文件名为 `thread-<id>.md`。未知命令会提示相近的命令。如需发送以斜杠开头的普通消息，请写 `//`。
+- 交互终端按 Tab 补全命令或路径。带空格的文件可写成 `@"中文 文件.txt"` 或 `@'my shot.png'`。带边界的多行粘贴会统一 CR、LF 和 CRLF，按回车后整段提交。使用 `/statusbar off` 或 `CODEX_NO_STATUS=1` 隐藏提示符详情。
+- `--continue` 恢复最近的线程。即使切换到完整访问沙箱，恢复与分叉仍会继承计划模式。需明确输入 `/plan` 退出后才能编辑。`/compact [重点]` 会在本地摘要中保留指定重点和匹配的摘录。
+- 工具审批时可输入 `y` 单次允许、`s` 在本次会话允许相同动作和参数、`e` 编辑参数或 `n 理由` 拒绝并反馈。编辑后重新检查策略。切换线程或修改权限时清除会话授权。连续相同调用在第 3、5、8、12 次发出提醒，第 13 次在执行前停止本轮。空输入轮询和等待代理不计入。
 - `/status`、`/model`、`/approvals`、`/sandbox`、`/cost`、`/usage`、`/mcp` 和 `/skills` 用于查看或调整设置。
 - `/init` 创建初始 `AGENTS.md`，保留已有文件。`/plan` 切换计划模式，`/compact` 压缩上下文，`/diff` 和 `/review` 用于查看差异与审查变更。
-- `/resume [ID]`、`/fork [ID]` 与 `/clear` 用于切换线程。`/rewind [N]` 恢复最近 N 步的对话、计划和已跟踪文件，默认一步。内存中保留最近 20 个检查点，切换线程或退出后清除。检测到后续外部改动时停止恢复。已产生的支出仍会保留。
+- `/resume [ID]`、`/fork [ID]` 与 `/clear` 用于切换线程。`/rewind [N]` 恢复最近 N 步的对话、计划和已跟踪文件，默认一步。非临时线程在 `.codex-clone/threads/<id>/rewind.json` 中私密保存最多 20 个检查点，重启后仍可使用。单个文件的每份快照上限为 4 MiB，序列化历史合计上限为 32 MiB，优先保留最近的步骤。遇到超限或文件内容包含活跃密钥时，该步及更早的记录将舍弃。该目录可能含敏感内容，请妥善保管。检测到后续外部改动时停止恢复。已产生的支出仍会保留。
 - 文件工具直接记录修改。命令执行前后会尽量为工作区内可访问的普通文件建立快照，单文件上限 4 MiB，合计上限 32 MiB、10,000 个文件。保护路径、`.build`、`node_modules`、工作区外的影响、异步后台修改与远端服务不在恢复保证范围内。
 
 ## 代码审查与结构化输出
@@ -192,7 +200,7 @@ printf '新增约束' | slim-cdx exec fork --last '尝试另一种方案'
 
 模型可在末尾单独一行写入 `[GOAL_CONTINUE]` 请求继续，或写入 `[GOAL_COMPLETE]` 标记完成。结构化回答可使用 `{"goal_status":"continue"}`、`{"needs_continuation":true}` 或 `{"goal_status":"completed"}`。没有标记时停止续轮，保留当前目标。默认最多八轮，包含首轮。命令行 `--max-turns` 优先于配置项 `max_goal_turns`。到达上限时产生 `goal_turn_limit` 告警。
 
-快照保存模型、服务协议、推理强度、沙箱、审批策略及附加目录。`resume` 和 `fork` 优先恢复这些设置，仅显式命令行参数可覆盖。指定 `--add-dir` 将替换原目录列表。凭据独立读取。`exec resume` 与 `exec fork` 同时收到命令行提示和管道输入时，会在提示后追加 `<stdin>...</stdin>`。动态上下文排在项目指令之前。即使附加目录相互重叠，文件工具仍禁止写入 `.git` 和 `.codex-clone`。
+快照保存计划模式、模型、服务协议、推理强度、沙箱、审批策略及附加目录。`resume` 和 `fork` 优先恢复这些设置，仅显式命令行参数可覆盖。指定 `--add-dir` 将替换原目录列表。凭据独立读取。`exec resume` 与 `exec fork` 同时收到命令行提示和管道输入时，会在提示后追加 `<stdin>...</stdin>`。动态上下文排在项目指令之前。即使附加目录相互重叠，文件工具仍禁止写入 `.git` 和 `.codex-clone`。
 
 ## 支出限制与事件
 
@@ -218,13 +226,13 @@ printf '新增约束' | slim-cdx exec fork --last '尝试另一种方案'
 
 前往 [发布页](https://github.com/takagisangmie/slim-cdx/releases) 下载对应平台单文件及 `SHA256SUMS.txt`。
 
-| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.4`） |
+| 系统 | 架构 | 下载文件 | 本地构建体积（`0.178.0-slim.5`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.56 MiB |
-| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 7.00 MiB |
-| macOS | Intel | `slim-cdx-darwin-amd64` | 7.58 MiB |
-| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.43 MiB |
-| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.88 MiB |
+| Windows | x64 | `slim-cdx-windows-amd64.exe` | 11.64 MiB |
+| macOS | Apple Silicon | `slim-cdx-darwin-arm64` | 7.08 MiB |
+| macOS | Intel | `slim-cdx-darwin-amd64` | 7.67 MiB |
+| Linux | x86-64 | `slim-cdx-linux-amd64` | 7.52 MiB |
+| Linux | ARM64 | `slim-cdx-linux-arm64` | 6.94 MiB |
 
 ### macOS 与 Linux
 
@@ -291,5 +299,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.4` 对应上游 `0.178.0`）。
+- **版本规范**采用 `<官方版本号>-slim.<修订号>`（例如 `0.178.0-slim.5` 对应上游 `0.178.0`）。
 - **免责声明**　本项目是供研究与本地使用的独立洁净室实现，**与 OpenAI 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 随附组件见[第三方声明](THIRD_PARTY_NOTICES.md)。

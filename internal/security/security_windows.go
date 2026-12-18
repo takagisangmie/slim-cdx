@@ -24,6 +24,9 @@ func SaveAuth(path string, c Auth) error {
 	if c.Key == "" {
 		return fmt.Errorf("API key required")
 	}
+	return WritePrivate(path, c)
+}
+func WritePrivate(path string, c any) error {
 	t, e := syscall.OpenCurrentProcessToken()
 	if e != nil {
 		return e
@@ -86,4 +89,17 @@ func ReadKey(ask func(string) (string, error)) (string, error) {
 		defer fmt.Fprintln(os.Stderr)
 	}
 	return ask("API key:")
+}
+func PromptMode() (func(), bool) {
+	in := syscall.Handle(os.Stdin.Fd())
+	var old uint32
+	if syscall.GetConsoleMode(in, &old) != nil {
+		return nil, false
+	}
+	set := syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleMode")
+	const line, echo, virtualInput = 2, 4, 0x200
+	if ok, _, _ := set.Call(uintptr(in), uintptr(old&^(line|echo)|virtualInput)); ok == 0 {
+		return nil, false
+	}
+	return func() { set.Call(uintptr(in), uintptr(old)) }, true
 }
