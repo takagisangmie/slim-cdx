@@ -370,24 +370,9 @@ fn loader_overrides_for_profile(
     ))
 }
 
-#[cfg(target_os = "windows")]
 pub(crate) fn loader_overrides_for_profile_at_codex_home(
     profile: Option<&ProfileV2Name>,
     codex_home: &std::path::Path,
-) -> LoaderOverrides {
-    let mut loader_overrides = LoaderOverrides::default();
-    if let Some(profile) = profile {
-        loader_overrides.user_config_path =
-            Some(resolve_profile_v2_config_path(codex_home, profile));
-        loader_overrides.user_config_profile = Some(profile.clone());
-    }
-    loader_overrides
-}
-
-#[cfg(not(target_os = "windows"))]
-fn loader_overrides_for_profile_at_codex_home(
-    codex_home: &std::path::Path,
-    profile: Option<&ProfileV2Name>,
 ) -> LoaderOverrides {
     let mut loader_overrides = LoaderOverrides::default();
     if let Some(profile) = profile {
