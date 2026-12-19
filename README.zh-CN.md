@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.179.0-slim.1`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
+**`slim-cdx`（`0.179.0-slim.2`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
 
 本项目保留了上游核心代理运行时、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、TUI/语音/V8 等冗余依赖以及商业策略样板内容。
 

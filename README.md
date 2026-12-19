@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx` (`0.179.0-slim.1`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
+**`slim-cdx` (`0.179.0-slim.2`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
 
 It keeps the core agent runtime, headless `exec` runner, native `apply_patch` engine, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, TUI/voice/V8 runtime bloat, and commercial boilerplate.
 

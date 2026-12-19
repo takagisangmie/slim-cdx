@@ -39,7 +39,7 @@ mod sandbox_uninstall;
 use doctor::DoctorCommand;
 use mcp_cmd::McpCli;
 
-pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.1";
+pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.2";
 
 #[derive(Debug, Parser)]
 #[command(
