@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.179.0-slim.4`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
+**`slim-cdx`（`0.179.0-slim.5`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
 
 本项目保留了上游核心代理运行时、交互式 REPL 与斜杠命令、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、多代理协作（`spawn_agent` / `multi_agent_v2`）、插件/技能/钩子体系、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、ratatui/语音/V8 等冗余依赖以及商业策略样板内容。
 
@@ -22,6 +22,7 @@
 - **工程安全与流式容错**
   - 原生 `apply_patch` 严格保留原始文件的 CRLF（`\r\n`）换行符与末尾缺失换行符状态。
   - 工具输出使用内存首尾截断（head+tail），不在项目根目录残留未跟踪的临时输出目录。
+  - Anthropic 返回 `max_tokens` 或 Chat 返回 `length` 时，每个用户轮次最多自动续写两次。客户端保留已完成的文本，丢弃该次截断的整批工具调用，并要求模型分批提交。第三次仍截断时，`exec` 报告 `max_tokens_truncated` 并以非零状态退出。原生 Responses 可能在中断前已执行完整的工具调用，因此其 `max_output_tokens` 仍按未完成响应报错退出。
   - 对 SSE `unexpected EOF`、未完成流提前断开、HTTP `429` 与 `5xx`/`502` 响应自动指数退避重连。
   - 保留上游工作区路径限制、密钥脱敏、权限审批与进程树清理机制。
 
@@ -87,6 +88,8 @@ cargo check --bin slim-cdx
 cargo test -p codex-apply-patch --lib
 cargo test -p codex-api --lib
 cargo build --release --bin slim-cdx
+# 默认测试 bin/slim-cdx.exe，也可将 SLIM_CDX_BIN 设为刚构建的可执行文件路径。
+python scripts/test_max_tokens.py
 ```
 
 ## 开源协议

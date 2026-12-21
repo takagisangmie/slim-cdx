@@ -6,9 +6,23 @@ use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::error::SpendLimitScope;
 use codex_protocol::protocol::MisalignmentErrorDetails;
+use codex_protocol::protocol::TokenUsage;
 use http::StatusCode;
 use serde_json::Value;
 use thiserror::Error;
+
+impl ApiError {
+    // A completed HTTP exchange can still end mid-generation. Keep this out of
+    // transport retries and never attach uncommitted tool arguments to history.
+    pub(crate) fn output_limit(response_id: String, token_usage: Option<TokenUsage>) -> Self {
+        Self::ResponseIncomplete(Box::new(ResponseIncompleteError {
+            reason: "max_tokens".to_string(),
+            response_id: (!response_id.is_empty()).then_some(response_id),
+            token_usage,
+            partial_output: Vec::new(),
+        }))
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ApiError {

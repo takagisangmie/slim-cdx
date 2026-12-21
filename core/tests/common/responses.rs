@@ -1314,6 +1314,23 @@ pub async fn mount_models_once_with_etag(
     models_mock
 }
 
+/// Serve one Anthropic Messages stream per POST in registration order.
+pub async fn mount_messages_sequence(server: &MockServer, bodies: Vec<String>) {
+    for body in bodies {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(body),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+}
+
 pub async fn start_mock_server() -> MockServer {
     let server = MockServer::builder()
         .body_print_limit(BodyPrintLimit::Limited(80_000))

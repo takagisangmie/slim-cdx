@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx` (`0.179.0-slim.4`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
+**`slim-cdx` (`0.179.0-slim.5`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
 
 It keeps the core agent runtime, interactive REPL + slash commands, headless `exec` runner, native `apply_patch` engine, multi-agent teamwork (`spawn_agent` / `multi_agent_v2`), plugins/skills/hooks, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, ratatui/voice/V8 runtime bloat, and commercial boilerplate.
 
@@ -22,6 +22,7 @@ It keeps the core agent runtime, interactive REPL + slash commands, headless `ex
 - **Mechanical Safety & Stream Resilience**
   - Native Rust `apply_patch` preserves strict CRLF (`\r\n`) line endings and missing trailing newlines.
   - Head+tail output truncation stays in memory without writing untracked spill directories into the project root.
+  - Anthropic `max_tokens` and Chat `length` trigger up to two continuation steps per user turn. The client retains completed text and discards the truncated tool batch before requesting smaller calls. A third truncation produces `max_tokens_truncated` and a nonzero `exec` exit. Native Responses `max_output_tokens` remains a terminal incomplete response because that protocol can dispatch completed tools before the interruption.
   - Automatic backoff reconnect on SSE `unexpected EOF`, incomplete streams, `429`, and `5xx`/`502` responses.
   - Workspace path containment, secret redaction, sandbox modes, and process-tree cleanup are preserved from upstream `codex-rs`.
 
@@ -87,6 +88,8 @@ cargo check --bin slim-cdx
 cargo test -p codex-apply-patch --lib
 cargo test -p codex-api --lib
 cargo build --release --bin slim-cdx
+# Probe bin/slim-cdx.exe or set SLIM_CDX_BIN to the freshly built executable.
+python scripts/test_max_tokens.py
 ```
 
 ## License

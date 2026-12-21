@@ -169,6 +169,15 @@ use uuid::Uuid;
 
 const POST_SAMPLING_TOKEN_ESTIMATE_TARGET: &str = "codex_core::post_sampling_token_estimate";
 
+const MAX_OUTPUT_CONTINUATIONS: u8 = 2;
+const CONTINUE_OUTPUT: &str = "Your last response was cut off at max_tokens. Continue the original task from the last completed result. No tools from the cut-off response were run. Send smaller, complete tool calls, one file at a time. Keep explanations short and do not repeat completed work.";
+
+fn hit_output_limit(error: &CodexErr) -> bool {
+    // The Messages and Chat adapters withhold the entire tool batch. Native
+    // Responses may already have dispatched calls and keeps its terminal policy.
+    matches!(error.details(), CodexErrorDetails::ResponseIncomplete(info) if info.reason == "max_tokens")
+}
+
 /// Explicit MCP startup requirements retained across restarts within one user turn.
 #[derive(Default)]
 pub(crate) struct McpStartupRequirements {
@@ -574,6 +583,7 @@ pub(crate) async fn run_turn(
     let mut next_step_context = Some(first_step_context);
     let mut guardian_budget_compacted = false;
     let mut unfinished_plan_id = None;
+    let mut output_continuations = 0;
     let mut turn_step: usize = 0;
     loop {
         turn_step = turn_step.saturating_add(1);
@@ -723,6 +733,17 @@ pub(crate) async fn run_turn(
             else {
                 return Ok(None);
             };
+            if output_continuations > 0
+                && !output.needs_follow_up
+                && !output.mailbox_preempted
+                && !output.worker_self_stop
+                && output.last_agent_message.final_answer.as_deref().is_none_or(|s| s.trim().is_empty())
+                && output.last_agent_message.trailing_commentary.as_deref().is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(CodexErr::Fatal(
+                    "max_tokens_truncated: continuation ended without a reply or a complete tool call".to_string(),
+                ));
+            }
             let has_final_answer =
                 !output.mailbox_preempted && output.last_agent_message.final_answer.is_some();
             let next = work.accept_response(has_final_answer)?;
@@ -1104,7 +1125,45 @@ pub(crate) async fn run_turn(
                 sess.send_event(&turn_context, event).await;
                 break;
             }
+            Err(err) if hit_output_limit(&err) && output_continuations < MAX_OUTPUT_CONTINUATIONS => {
+                // This is a new model step, not a retry of the same request. Keep
+                // completed messages and spending, and respect the normal turn cap.
+                output_continuations += 1;
+                sess.send_event(
+                    &turn_context,
+                    EventMsg::Warning(WarningEvent {
+                        message: format!(
+                            "Output truncated at max_tokens; continuing ({output_continuations}/{MAX_OUTPUT_CONTINUATIONS})."
+                        ),
+                    }),
+                )
+                .await;
+                let continuation = ResponseItem::Message {
+                    id: None,
+                    role: "user".to_string(),
+                    content: vec![codex_protocol::models::input_text(CONTINUE_OUTPUT)],
+                    phase: None,
+                    status: None,
+                    encrypted_content: None,
+                    internal_chat_message_metadata_passthrough: None,
+                };
+                sess.record_conversation_items(
+                    &turn_context,
+                    &step_context.settings.model_info,
+                    &[continuation],
+                )
+                .await;
+                can_drain_pending_input = false;
+                continue;
+            }
             Err(e) => {
+                let e = if hit_output_limit(&e) {
+                    CodexErr::Fatal(format!(
+                        "max_tokens_truncated: output still incomplete after {MAX_OUTPUT_CONTINUATIONS} continuations. Increase --max-tokens or split the task."
+                    ))
+                } else {
+                    e
+                };
                 let e = match work.on_error(e)? {
                     ControlFlow::Break(next) => {
                         if next.is_finished() {

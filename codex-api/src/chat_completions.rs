@@ -779,17 +779,28 @@ pub async fn process_chat_completions_sse(
     {
         return;
     }
+    if matches!(finish_reason.as_deref(), Some("length" | "max_tokens" | "max_output_tokens")) {
+        let _ = tx_event
+            .send(Err(ApiError::output_limit(response_id, token_usage)))
+            .await;
+        return;
+    }
+    if tool_calls.values().any(|call| {
+        call.name.is_empty()
+            || !matches!(serde_json::from_str::<Value>(&call.arguments), Ok(Value::Object(_)))
+    }) {
+        let _ = tx_event.send(Err(ApiError::InvalidRequest {
+            message: "Incomplete Chat tool batch; no tools were run".to_string(),
+        })).await;
+        return;
+    }
     for (index, acc) in tool_calls {
         let call_id = if acc.id.is_empty() {
             format!("call_{index}")
         } else {
             acc.id
         };
-        let args = if acc.arguments.trim().is_empty() {
-            "{}".to_string()
-        } else {
-            acc.arguments
-        };
+        let args = acc.arguments;
         let (namespace, name) = tool_map.decode_name(&acc.name);
         let item = if tool_map.is_tool_search(&acc.name) {
             let arguments =
@@ -888,6 +899,26 @@ mod tests {
         }
         assert!(got_tool);
         assert!(got_completed);
+    }
+
+    #[tokio::test]
+    async fn chat_length_is_not_a_completed_turn() {
+        let data = concat!(
+            "data: {\"id\":\"chat_limit\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let body: ByteStream = Box::pin(stream::iter([Ok(Bytes::from_static(data.as_bytes()))]));
+        let (tx, mut rx) = mpsc::channel(16);
+        process_chat_completions_sse(body, tx, Duration::from_secs(5), WireToolMap::default()).await;
+        let mut incomplete = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                Err(ApiError::ResponseIncomplete(err)) => incomplete = err.reason == "max_tokens",
+                Ok(ResponseEvent::Completed { .. }) | Err(_) => panic!("unexpected termination"),
+                _ => {}
+            }
+        }
+        assert!(incomplete);
     }
 
     #[tokio::test]

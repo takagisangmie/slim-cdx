@@ -196,11 +196,9 @@ pub fn build_anthropic_request(
                 ..
             } => {
                 seen_non_system = true;
-                let input = serde_json::from_str::<Value>(arguments).unwrap_or_else(|_| json!({}));
-                let input = if input.is_object() {
-                    input
-                } else {
-                    json!({ "raw": arguments })
+                let Ok(input @ Value::Object(_)) = serde_json::from_str::<Value>(arguments) else {
+                    // An old or externally supplied history may contain a cut-off call.
+                    continue;
                 };
                 let wire_name = tool_map.encode_name(namespace.as_deref(), name);
                 push_message(
@@ -697,6 +695,7 @@ enum ActiveBlock {
     ToolUse {
         id: String,
         name: String,
+        initial_input: Option<Value>,
         partial_json: String,
     },
 }
@@ -732,6 +731,10 @@ pub async fn process_anthropic_sse(
     let mut cache_write_tokens: i64 = 0;
     let mut output_tokens: i64 = 0;
     let mut stop_reason: Option<String> = None;
+    // content_block_stop precedes message_delta. Do not release any part of a
+    // tool batch until the final stop reason and all arguments are known.
+    let mut pending_calls = Vec::new();
+    let mut invalid_call = false;
     let mut blocks: std::collections::HashMap<usize, ActiveBlock> = std::collections::HashMap::new();
 
     loop {
@@ -896,6 +899,7 @@ pub async fn process_anthropic_sse(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
+                            initial_input: block.get("input").cloned(),
                             partial_json: String::new(),
                         },
                         _ => ActiveBlock::Other,
@@ -942,20 +946,11 @@ pub async fn process_anthropic_sse(
                             signature.push_str(sig);
                         }
                     }
-                    (Some(ActiveBlock::ToolUse { id, partial_json, .. }), "input_json_delta") => {
+                    (Some(ActiveBlock::ToolUse { partial_json, .. }), "input_json_delta") => {
                         if let Some(chunk) = delta.get("partial_json").and_then(Value::as_str) {
                             partial_json.push_str(chunk);
-                            if tx_event
-                                .send(Ok(ResponseEvent::ToolCallInputDelta {
-                                    item_id: id.clone(),
-                                    call_id: Some(id.clone()),
-                                    delta: chunk.to_string(),
-                                }))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
+                        } else {
+                            invalid_call = true;
                         }
                     }
                     _ => {}
@@ -990,19 +985,27 @@ pub async fn process_anthropic_sse(
                         ActiveBlock::ToolUse {
                             id,
                             name,
+                            initial_input,
                             partial_json,
                         } => {
-                            let args = if partial_json.trim().is_empty() {
-                                "{}".to_string()
+                            let args = if partial_json.is_empty() {
+                                initial_input.map(|v| v.to_string()).unwrap_or_default()
                             } else {
                                 partial_json
                             };
+                            let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(&args) else {
+                                invalid_call = true;
+                                continue;
+                            };
+                            if id.is_empty() || name.is_empty() {
+                                invalid_call = true;
+                                continue;
+                            }
                             let is_custom = tool_map.is_custom(&name);
                             let is_tool_search = tool_map.is_tool_search(&name);
                             let (namespace, orig_name) = tool_map.decode_name(&name);
                             if is_tool_search {
-                                let arguments = serde_json::from_str::<Value>(&args)
-                                    .unwrap_or_else(|_| json!({ "query": args }));
+                                let arguments = parsed;
                                 Some(ResponseItem::ToolSearchCall {
                                     encrypted_content: None,
                                     id: None,
@@ -1040,7 +1043,14 @@ pub async fn process_anthropic_sse(
                         }
                         ActiveBlock::Other => None,
                     };
-                    if let Some(item) = item
+                    if matches!(
+                        item,
+                        Some(ResponseItem::FunctionCall { .. }
+                            | ResponseItem::CustomToolCall { .. }
+                            | ResponseItem::ToolSearchCall { .. })
+                    ) {
+                        pending_calls.extend(item);
+                    } else if let Some(item) = item
                         && tx_event
                             .send(Ok(ResponseEvent::OutputItemDone(item)))
                             .await
@@ -1073,7 +1083,28 @@ pub async fn process_anthropic_sse(
                     total_tokens: total_input + output_tokens,
                     codex_rollout_budget_units: None,
                 };
-                let end_turn = Some(stop_reason.as_deref() != Some("tool_use"));
+                if matches!(stop_reason.as_deref(), Some("max_tokens" | "max_output_tokens")) {
+                    let _ = tx_event
+                        .send(Err(ApiError::output_limit(response_id, Some(token_usage))))
+                        .await;
+                    return;
+                }
+                let wants_tools = stop_reason.as_deref() == Some("tool_use");
+                if invalid_call
+                    || blocks.values().any(|b| matches!(b, ActiveBlock::ToolUse { .. }))
+                    || wants_tools == pending_calls.is_empty()
+                {
+                    let _ = tx_event.send(Err(ApiError::InvalidRequest {
+                        message: "Incomplete Anthropic tool batch; no tools were run".to_string(),
+                    })).await;
+                    return;
+                }
+                for item in pending_calls {
+                    if tx_event.send(Ok(ResponseEvent::OutputItemDone(item))).await.is_err() {
+                        return;
+                    }
+                }
+                let end_turn = Some(!wants_tools);
                 let _ = tx_event
                     .send(Ok(ResponseEvent::Completed {
                         response_id: response_id.clone(),
@@ -1237,6 +1268,67 @@ mod tests {
         }
         assert!(saw_tool_call);
         assert!(saw_completed);
+    }
+
+    #[tokio::test]
+    async fn max_tokens_preserves_text_and_usage_but_never_releases_tool_batches() {
+        for tail in [None, Some("{\"input\":\"unfinished"), Some("{}")] {
+            let mut events = vec![
+                json!({"type":"message_start","message":{"id":"d2","usage":{"input_tokens":7644,"cache_read_input_tokens":13056}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Saved text"}}),
+                json!({"type":"content_block_stop","index":0}),
+            ];
+            if let Some(args) = tail {
+                // Even the first complete call must not run before the stop reason.
+                for (idx, input) in [(1, r#"{"cmd":"first"}"#), (2, args)] {
+                    events.extend([
+                        json!({"type":"content_block_start","index":idx,"content_block":{"type":"tool_use","id":format!("t{idx}"),"name":"exec_command","input":{}}}),
+                        json!({"type":"content_block_delta","index":idx,"delta":{"type":"input_json_delta","partial_json":input}}),
+                        json!({"type":"content_block_stop","index":idx}),
+                    ]);
+                }
+            }
+            events.extend([
+                json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":16384}}),
+                json!({"type":"message_stop"}),
+            ]);
+            let sse: String = events.iter().map(|v| format!("data: {v}\n\n")).collect();
+            let body: ByteStream = Box::pin(stream::iter([Ok(Bytes::from(sse))]));
+            let (tx, mut rx) = mpsc::channel(32);
+            process_anthropic_sse(body, tx, Duration::from_secs(5), WireToolMap::default()).await;
+            assert!(matches!(rx.recv().await, Some(Ok(ResponseEvent::Created { .. }))));
+            assert!(matches!(rx.recv().await, Some(Ok(ResponseEvent::OutputItemDone(
+                ResponseItem::Message { content, .. }
+            ))) if matches!(content.as_slice(), [ContentItem::OutputText { text, .. }] if text == "Saved text")));
+            let Some(Err(ApiError::ResponseIncomplete(err))) = rx.recv().await else {
+                panic!("expected an incomplete response without any tool dispatch");
+            };
+            assert_eq!(err.reason, "max_tokens");
+            assert_eq!(err.response_id.as_deref(), Some("d2"));
+            assert!(err.partial_output.is_empty());
+            let usage = err.token_usage.expect("incomplete response usage");
+            assert_eq!(usage.output_tokens, 16384);
+            assert_eq!(usage.cached_input_tokens, 13056);
+            assert!(rx.recv().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_tool_json_cannot_become_a_custom_tool_or_empty_object() {
+        let req = sample_request();
+        let built = build_anthropic_request(&req, 1024);
+        let data = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"apply_patch\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let body: ByteStream = Box::pin(stream::iter([Ok(Bytes::from_static(data.as_bytes()))]));
+        let (tx, mut rx) = mpsc::channel(8);
+        process_anthropic_sse(body, tx, Duration::from_secs(5), built.tool_map).await;
+        assert!(matches!(rx.recv().await, Some(Err(ApiError::InvalidRequest { .. }))));
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]

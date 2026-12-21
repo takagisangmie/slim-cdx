@@ -63,7 +63,7 @@ use session_cmd::DeleteCommand;
 use session_cmd::QueueCommand;
 use session_cmd::UnarchiveCommand;
 
-pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.4";
+pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.5";
 
 #[derive(Debug, Parser)]
 #[command(
