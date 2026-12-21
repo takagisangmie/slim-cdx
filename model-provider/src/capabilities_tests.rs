@@ -33,3 +33,27 @@ fn capability_overrides_preserve_unspecified_provider_defaults() {
         );
     }
 }
+
+#[test]
+fn non_responses_providers_disable_responses_only_capabilities_by_default() {
+    use codex_model_provider_info::WireApi;
+
+    for wire_api in [WireApi::Chat, WireApi::Anthropic] {
+        let info = ModelProviderInfo {
+            name: "OpenAI".to_string(),
+            wire_api,
+            ..ModelProviderInfo::create_openai_provider(/*base_url*/ None)
+        };
+        let caps = create_model_provider(info, /*auth_manager*/ None).capabilities();
+        assert_eq!(
+            caps,
+            ProviderCapabilities {
+                reasoning_summaries: false,
+                image_generation: false,
+                web_search: false,
+                external_web_access: true,
+                remote_compaction: RemoteCompactionSupport::Unsupported,
+            }
+        );
+    }
+}

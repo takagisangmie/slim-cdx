@@ -1291,3 +1291,24 @@ fn runtime_auth_denials_stop_retries_without_losing_http_diagnostics() {
         }
     }
 }
+
+#[test]
+fn map_api_error_maps_anthropic_400_prompt_too_long_to_context_window_exceeded() {
+    let err = map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::BAD_REQUEST,
+        retry_after: None,
+        url: Some("https://api.anthropic.com/v1/messages".into()),
+        headers: None,
+        body: Some(
+            serde_json::json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "prompt is too long: 210000 tokens > 200000 maximum"
+                }
+            })
+            .to_string(),
+        ),
+    }));
+    assert_eq!(err.to_codex_protocol_error(), CodexErrorInfo::ContextWindowExceeded);
+}

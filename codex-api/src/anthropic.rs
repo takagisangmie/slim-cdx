@@ -32,6 +32,9 @@ use http::StatusCode;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use crate::wire_tools::WireToolMap;
+use crate::wire_tools::convert_tools as convert_wire_tools;
+use crate::wire_tools::extract_custom_tool_input;
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -96,13 +99,14 @@ pub struct AnthropicMessagesRequest {
 
 pub struct BuiltAnthropicRequest {
     pub body: AnthropicMessagesRequest,
-    pub custom_tool_names: HashSet<String>,
+    pub tool_map: WireToolMap,
 }
 
 pub fn build_anthropic_request(
     request: &ResponsesApiRequest,
     max_tokens: i64,
 ) -> BuiltAnthropicRequest {
+    let (wire_tools, tool_map) = convert_wire_tools(request.tools.as_ref());
     let mut system_blocks: Vec<AnthropicSystemBlock> = Vec::new();
     let mut messages: Vec<AnthropicMessage> = Vec::new();
     let mut seen_non_system = false;
@@ -186,6 +190,7 @@ pub fn build_anthropic_request(
             }
             ResponseItem::FunctionCall {
                 name,
+                namespace,
                 arguments,
                 call_id,
                 ..
@@ -197,13 +202,14 @@ pub fn build_anthropic_request(
                 } else {
                     json!({ "raw": arguments })
                 };
+                let wire_name = tool_map.encode_name(namespace.as_deref(), name);
                 push_message(
                     &mut messages,
                     "assistant",
                     vec![json!({
                         "type": "tool_use",
                         "id": call_id,
-                        "name": name,
+                        "name": wire_name,
                         "input": input,
                     })],
                 );
@@ -211,17 +217,19 @@ pub fn build_anthropic_request(
             ResponseItem::CustomToolCall {
                 call_id,
                 name,
+                namespace,
                 input,
                 ..
             } => {
                 seen_non_system = true;
+                let wire_name = tool_map.encode_name(namespace.as_deref(), name);
                 push_message(
                     &mut messages,
                     "assistant",
                     vec![json!({
                         "type": "tool_use",
                         "id": call_id,
-                        "name": name,
+                        "name": wire_name,
                         "input": { "input": input },
                     })],
                 );
@@ -247,6 +255,48 @@ pub fn build_anthropic_request(
                     vec![tool_output_to_anthropic_block(call_id, output)],
                 );
             }
+            ResponseItem::ToolSearchCall {
+                call_id: Some(call_id),
+                execution,
+                arguments,
+                ..
+            } if execution == "client" => {
+                seen_non_system = true;
+                let wire_name = tool_map.encode_name(None, "tool_search");
+                let input = if arguments.is_object() {
+                    arguments.clone()
+                } else {
+                    json!({ "query": arguments.to_string() })
+                };
+                push_message(
+                    &mut messages,
+                    "assistant",
+                    vec![json!({
+                        "type": "tool_use",
+                        "id": call_id,
+                        "name": wire_name,
+                        "input": input,
+                    })],
+                );
+            }
+            ResponseItem::ToolSearchOutput {
+                call_id: Some(call_id),
+                execution,
+                tools,
+                ..
+            } if execution == "client" => {
+                seen_non_system = true;
+                let text = serde_json::to_string(tools).unwrap_or_else(|_| "[]".to_string());
+                push_message(
+                    &mut messages,
+                    "user",
+                    vec![json!({
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": text,
+                    })],
+                );
+            }
             _ => {}
         }
     }
@@ -268,10 +318,19 @@ pub fn build_anthropic_request(
     }
 
     // Tools conversion + Breakpoint 2: last tool definition.
-    let (mut tools, custom_tool_names) = convert_tools(request.tools.as_ref());
+    let mut tools: Vec<AnthropicTool> = wire_tools
+        .into_iter()
+        .map(|spec| AnthropicTool {
+            name: spec.wire_name,
+            description: spec.description,
+            input_schema: spec.input_schema,
+            cache_control: None,
+        })
+        .collect();
     if let Some(last_tool) = tools.last_mut() {
         last_tool.cache_control = Some(CacheControl::ephemeral());
     }
+    sanitize_anthropic_tool_pairs(&mut messages, !tools.is_empty());
     let tool_choice = (!tools.is_empty()).then(|| {
         if request.parallel_tool_calls {
             json!({ "type": "auto" })
@@ -301,7 +360,7 @@ pub fn build_anthropic_request(
             tools,
             tool_choice,
         },
-        custom_tool_names,
+        tool_map,
     }
 }
 
@@ -324,8 +383,9 @@ fn image_reference_to_anthropic_block(image: &ImageReference) -> Option<Value> {
     };
     if let Some(rest) = image_url.strip_prefix("data:")
         && let Some((meta, data)) = rest.split_once(',')
-        && let Some(media_type) = meta.strip_suffix(";base64")
+        && let Some(raw_media_type) = meta.strip_suffix(";base64")
     {
+        let media_type = resolve_anthropic_image_media_type(raw_media_type, data);
         return Some(json!({
             "type": "image",
             "source": {
@@ -381,6 +441,123 @@ fn tool_output_to_anthropic_block(tool_use_id: &str, output: &FunctionCallOutput
     block
 }
 
+fn resolve_anthropic_image_media_type<'a>(media_type: &'a str, base64_data: &str) -> &'a str {
+    if media_type != "application/octet-stream" && !media_type.trim().is_empty() {
+        return media_type;
+    }
+    let trimmed = base64_data.trim_start();
+    if trimmed.starts_with("iVBOR") {
+        "image/png"
+    } else if trimmed.starts_with("/9j/") {
+        "image/jpeg"
+    } else if trimmed.starts_with("R0lGOD") {
+        "image/gif"
+    } else if trimmed.starts_with("UklGR") {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
+fn sanitize_anthropic_tool_pairs(messages: &mut [AnthropicMessage], has_tools: bool) {
+    let mut paired_per_msg: Vec<HashSet<String>> = vec![HashSet::new(); messages.len()];
+    if has_tools {
+        for idx in 0..messages.len().saturating_sub(1) {
+            if messages[idx].role != "assistant" || messages[idx + 1].role != "user" {
+                continue;
+            }
+            let use_ids: HashSet<String> = messages[idx]
+                .content
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+                .filter_map(|b| b.get("id").and_then(Value::as_str))
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect();
+            let result_ids: HashSet<String> = messages[idx + 1]
+                .content
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect();
+            let paired: HashSet<String> = use_ids.intersection(&result_ids).cloned().collect();
+            paired_per_msg[idx] = paired.clone();
+            paired_per_msg[idx + 1] = paired;
+        }
+    }
+
+    for (idx, msg) in messages.iter_mut().enumerate() {
+        let paired = &paired_per_msg[idx];
+        let mut updated = Vec::with_capacity(msg.content.len());
+        for block in std::mem::take(&mut msg.content) {
+            match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !id.is_empty() && paired.contains(id) {
+                        updated.push(block);
+                    } else {
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        let input = block
+                            .get("input")
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "{}".to_string());
+                        updated.push(json!({
+                            "type": "text",
+                            "text": format!("[tool_call {name}({id})]: {input}"),
+                        }));
+                    }
+                }
+                Some("tool_result") => {
+                    let id = block.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+                    if !id.is_empty() && paired.contains(id) {
+                        updated.push(block);
+                    } else {
+                        match block.get("content") {
+                            Some(Value::String(text)) => {
+                                updated.push(json!({
+                                    "type": "text",
+                                    "text": format!("[tool_result({id})]: {text}"),
+                                }));
+                            }
+                            Some(Value::Array(items)) => {
+                                let mut text_parts = Vec::new();
+                                let mut extra_blocks = Vec::new();
+                                for item in items {
+                                    if item.get("type").and_then(Value::as_str) == Some("text")
+                                        && let Some(t) = item.get("text").and_then(Value::as_str)
+                                    {
+                                        text_parts.push(t);
+                                    } else {
+                                        extra_blocks.push(item.clone());
+                                    }
+                                }
+                                let joined = text_parts.join("\n");
+                                if !joined.is_empty() || extra_blocks.is_empty() {
+                                    updated.push(json!({
+                                        "type": "text",
+                                        "text": format!("[tool_result({id})]: {joined}"),
+                                    }));
+                                }
+                                updated.extend(extra_blocks);
+                            }
+                            _ => {
+                                updated.push(json!({
+                                    "type": "text",
+                                    "text": format!("[tool_result({id})]: "),
+                                }));
+                            }
+                        }
+                    }
+                }
+                _ => updated.push(block),
+            }
+        }
+        msg.content = updated;
+    }
+}
+
 fn push_message(messages: &mut Vec<AnthropicMessage>, role: &'static str, blocks: Vec<Value>) {
     if let Some(last) = messages.last_mut()
         && last.role == role
@@ -392,72 +569,6 @@ fn push_message(messages: &mut Vec<AnthropicMessage>, role: &'static str, blocks
             content: blocks,
         });
     }
-}
-
-fn convert_tools(
-    tools: Option<&crate::ResponsesApiTools>,
-) -> (Vec<AnthropicTool>, HashSet<String>) {
-    let Some(raw) = tools else {
-        return (Vec::new(), HashSet::new());
-    };
-    let Ok(values) = serde_json::from_str::<Vec<Value>>(raw.as_raw_value().get()) else {
-        return (Vec::new(), HashSet::new());
-    };
-    let mut out = Vec::new();
-    let mut custom_tool_names = HashSet::new();
-    for tool in values {
-        let kind = tool.get("type").and_then(Value::as_str).unwrap_or("");
-        match kind {
-            "function" => {
-                let Some(name) = tool.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let description = tool
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let input_schema = tool
-                    .get("parameters")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                out.push(AnthropicTool {
-                    name: name.to_string(),
-                    description,
-                    input_schema,
-                    cache_control: None,
-                });
-            }
-            "custom" => {
-                let Some(name) = tool.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                custom_tool_names.insert(name.to_string());
-                let description = tool
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                out.push(AnthropicTool {
-                    name: name.to_string(),
-                    description,
-                    input_schema: json!({
-                        "type": "object",
-                        "properties": {
-                            "input": {
-                                "type": "string",
-                                "description": "Raw patch or tool input text"
-                            }
-                        },
-                        "required": ["input"]
-                    }),
-                    cache_control: None,
-                });
-            }
-            _ => {}
-        }
-    }
-    (out, custom_tool_names)
 }
 
 pub fn anthropic_messages_url(provider: &Provider) -> String {
@@ -550,7 +661,7 @@ impl<T: HttpTransport> AnthropicClient<T> {
         Ok(spawn_anthropic_stream(
             stream_response,
             self.provider.stream_idle_timeout,
-            built.custom_tool_names,
+            built.tool_map,
         ))
     }
 }
@@ -558,17 +669,11 @@ impl<T: HttpTransport> AnthropicClient<T> {
 pub fn spawn_anthropic_stream(
     stream_response: StreamResponse,
     idle_timeout: Duration,
-    custom_tool_names: HashSet<String>,
+    tool_map: WireToolMap,
 ) -> ResponseStream {
     let (tx_event, rx_event) = mpsc::channel::<Result<ResponseEvent, ApiError>>(1600);
     tokio::spawn(async move {
-        process_anthropic_sse(
-            stream_response.bytes,
-            tx_event,
-            idle_timeout,
-            custom_tool_names,
-        )
-        .await;
+        process_anthropic_sse(stream_response.bytes, tx_event, idle_timeout, tool_map).await;
     });
     ResponseStream {
         routing_affinity: None,
@@ -618,7 +723,7 @@ pub async fn process_anthropic_sse(
     mut body: ByteStream,
     tx_event: mpsc::Sender<Result<ResponseEvent, ApiError>>,
     idle_timeout: Duration,
-    custom_tool_names: HashSet<String>,
+    tool_map: WireToolMap,
 ) {
     let mut stream = (&mut body).eventsource();
     let mut response_id = String::new();
@@ -693,10 +798,27 @@ pub async fn process_anthropic_sse(
                         message,
                         retry_after: None,
                     },
-                    "invalid_request_error" if message.contains("prompt is too long") => {
+                    "request_too_large" => ApiError::ContextWindowExceeded,
+                    "invalid_request_error"
+                        if message.contains("prompt is too long")
+                            || message.contains("context length")
+                            || message.contains("maximum context") =>
+                    {
                         ApiError::ContextWindowExceeded
                     }
                     "invalid_request_error" => ApiError::InvalidRequest { message },
+                    "authentication_error" => ApiError::Api {
+                        status: StatusCode::UNAUTHORIZED,
+                        message,
+                    },
+                    "permission_error" => ApiError::Api {
+                        status: StatusCode::FORBIDDEN,
+                        message,
+                    },
+                    "not_found_error" => ApiError::Api {
+                        status: StatusCode::NOT_FOUND,
+                        message,
+                    },
                     _ => ApiError::Api {
                         status: StatusCode::BAD_GATEWAY,
                         message,
@@ -875,18 +997,30 @@ pub async fn process_anthropic_sse(
                             } else {
                                 partial_json
                             };
-                            if custom_tool_names.contains(&name) {
-                                let input = serde_json::from_str::<Value>(&args)
-                                    .ok()
-                                    .and_then(|v| v.get("input").and_then(Value::as_str).map(str::to_string))
-                                    .unwrap_or(args);
+                            let is_custom = tool_map.is_custom(&name);
+                            let is_tool_search = tool_map.is_tool_search(&name);
+                            let (namespace, orig_name) = tool_map.decode_name(&name);
+                            if is_tool_search {
+                                let arguments = serde_json::from_str::<Value>(&args)
+                                    .unwrap_or_else(|_| json!({ "query": args }));
+                                Some(ResponseItem::ToolSearchCall {
+                                    encrypted_content: None,
+                                    id: None,
+                                    status: None,
+                                    call_id: Some(id),
+                                    execution: "client".to_string(),
+                                    arguments,
+                                    internal_chat_message_metadata_passthrough: None,
+                                })
+                            } else if is_custom {
+                                let input = extract_custom_tool_input(&args);
                                 Some(ResponseItem::CustomToolCall {
                                     encrypted_content: None,
                                     id: None,
                                     status: None,
                                     call_id: id,
-                                    name,
-                                    namespace: None,
+                                    name: orig_name,
+                                    namespace,
                                     input,
                                     internal_chat_message_metadata_passthrough: None,
                                 })
@@ -895,8 +1029,8 @@ pub async fn process_anthropic_sse(
                                     encrypted_content: None,
                                     status: None,
                                     id: None,
-                                    name,
-                                    namespace: None,
+                                    name: orig_name,
+                                    namespace,
                                     arguments: args,
                                     encrypted_function_args: None,
                                     call_id: id,
@@ -1049,7 +1183,7 @@ mod tests {
             built.body.tools[1].cache_control,
             Some(CacheControl::ephemeral())
         );
-        assert!(built.custom_tool_names.contains("apply_patch"));
+        assert!(built.tool_map.is_custom("apply_patch"));
         let last_user_block = &built.body.messages.last().unwrap().content[0];
         assert_eq!(last_user_block["cache_control"], json!({ "type": "ephemeral" }));
     }
@@ -1078,7 +1212,7 @@ mod tests {
         );
         let body: ByteStream = Box::pin(stream::iter(vec![Ok(Bytes::from_static(sse_payload.as_bytes()))]));
         let (tx, mut rx) = mpsc::channel(32);
-        process_anthropic_sse(body, tx, Duration::from_secs(5), HashSet::new()).await;
+        process_anthropic_sse(body, tx, Duration::from_secs(5), WireToolMap::default()).await;
 
         let mut saw_completed = false;
         let mut saw_tool_call = false;
@@ -1113,7 +1247,7 @@ mod tests {
         );
         let body: ByteStream = Box::pin(stream::iter(vec![Ok(Bytes::from_static(sse_payload.as_bytes()))]));
         let (tx, mut rx) = mpsc::channel(16);
-        process_anthropic_sse(body, tx, Duration::from_secs(5), HashSet::new()).await;
+        process_anthropic_sse(body, tx, Duration::from_secs(5), WireToolMap::default()).await;
 
         let mut saw_eof_err = false;
         while let Some(evt) = rx.recv().await {
@@ -1226,5 +1360,330 @@ mod tests {
         }
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert_eq!(text, "Recovered");
+    }
+
+    #[tokio::test]
+    async fn anthropic_flattens_namespace_tools_and_restores_namespace_on_sse() {
+        let tools_raw: Arc<RawValue> = serde_json::value::RawValue::from_string(
+            serde_json::to_string(&vec![
+                json!({
+                    "type": "namespace",
+                    "name": "multi_agent_v1",
+                    "description": "Subagent tools",
+                    "tools": [
+                        {
+                            "type": "function",
+                            "name": "spawn_agent",
+                            "description": "Spawn a worker",
+                            "parameters": { "type": "object", "properties": {} }
+                        },
+                        {
+                            "type": "function",
+                            "name": "wait_agent",
+                            "description": "Wait for worker",
+                            "parameters": { "type": "object", "properties": {} }
+                        }
+                    ]
+                }),
+                json!({
+                    "type": "namespace",
+                    "name": "mcp__demo",
+                    "description": "Demo MCP server",
+                    "tools": [
+                        {
+                            "type": "function",
+                            "name": "ping",
+                            "description": "",
+                            "parameters": { "type": "object", "properties": {} }
+                        }
+                    ]
+                }),
+                json!({
+                    "type": "custom",
+                    "name": "apply_patch",
+                    "description": "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.",
+                    "format": {
+                        "type": "grammar",
+                        "syntax": "lark",
+                        "definition": "start: begin_patch hunk+ end_patch"
+                    }
+                }),
+            ])
+            .unwrap(),
+        )
+        .unwrap()
+        .into();
+
+        let mut req = sample_request();
+        req.tools = Some(tools_raw.into());
+        req.input.push(ResponseItem::FunctionCall {
+            id: None,
+            name: "spawn_agent".to_string(),
+            namespace: Some("multi_agent_v1".to_string()),
+            arguments: "{}".to_string(),
+            encrypted_function_args: None,
+            call_id: "call_spawn_1".to_string(),
+            status: None,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: None,
+        });
+        req.input.push(ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("call_spawn_1".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_text("ok".to_string()),
+            internal_chat_message_metadata_passthrough: None,
+        });
+
+        let built = build_anthropic_request(&req, 131_072);
+        let tool_names: Vec<&str> = built.body.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tool_names,
+            vec![
+                "multi_agent_v1__spawn_agent",
+                "multi_agent_v1__wait_agent",
+                "mcp__demo__ping",
+                "apply_patch",
+            ]
+        );
+        assert_eq!(built.body.tools[2].description, "Demo MCP server");
+        assert!(built.body.tools[3].description.contains("Patch grammar:"));
+        assert!(!built.body.tools[3].description.contains("do not wrap the patch in JSON"));
+
+        let assistant_msg = built
+            .body
+            .messages
+            .iter()
+            .find(|m| m.role == "assistant")
+            .expect("assistant message");
+        assert_eq!(
+            assistant_msg.content[0]["name"],
+            "multi_agent_v1__spawn_agent"
+        );
+
+        let sse_payload = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ns\",\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_ns\",\"name\":\"multi_agent_v1__wait_agent\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"targets\\\":[\\\"a1\\\"]}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":4}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let body: ByteStream =
+            Box::pin(stream::iter(vec![Ok(Bytes::from_static(sse_payload.as_bytes()))]));
+        let (tx, mut rx) = mpsc::channel(16);
+        process_anthropic_sse(body, tx, Duration::from_secs(5), built.tool_map).await;
+
+        let mut restored = false;
+        while let Some(evt) = rx.recv().await {
+            if let Ok(ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
+                name,
+                namespace,
+                ..
+            })) = evt
+            {
+                assert_eq!(name, "wait_agent");
+                assert_eq!(namespace.as_deref(), Some("multi_agent_v1"));
+                restored = true;
+            }
+        }
+        assert!(restored);
+    }
+
+    #[test]
+    fn anthropic_sanitizes_tool_blocks_when_tools_empty_or_orphaned() {
+        let mut req = sample_request();
+        req.tools = None;
+        req.input.push(ResponseItem::FunctionCall {
+            id: None,
+            name: "exec_command".to_string(),
+            namespace: None,
+            arguments: "{\"cmd\":\"ls\"}".to_string(),
+            encrypted_function_args: None,
+            call_id: "call_1".to_string(),
+            status: None,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: None,
+        });
+        req.input.push(ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("call_1".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_text("file.txt".to_string()),
+            internal_chat_message_metadata_passthrough: None,
+        });
+
+        let built = build_anthropic_request(&req, 131_072);
+        assert!(built.body.tools.is_empty());
+        for msg in &built.body.messages {
+            for block in &msg.content {
+                assert_ne!(block["type"], "tool_use");
+                assert_ne!(block["type"], "tool_result");
+            }
+        }
+
+        let block = image_reference_to_anthropic_block(&ImageReference::Inline {
+            image_url: "data:application/octet-stream;base64,iVBORw0KGgo=".to_string(),
+        })
+        .expect("image block");
+        assert_eq!(block["source"]["media_type"], "image/png");
+    }
+
+    #[tokio::test]
+    async fn anthropic_client_does_not_retry_400_bad_request() {
+        use codex_client::ReqwestTransport;
+        use codex_client::RetryConfig;
+        use codex_http_client::ClientRouteClass;
+        use codex_http_client::HttpClientFactory;
+        use codex_http_client::OutboundProxyPolicy;
+        use codex_http_client::RouteAwareClientPool;
+        use wiremock::Mock;
+        use wiremock::MockServer;
+        use wiremock::ResponseTemplate;
+        use wiremock::matchers::method;
+        use wiremock::matchers::path;
+
+        struct TestAuth;
+        impl AuthProvider for TestAuth {
+            fn add_auth_headers(&self, headers: &mut HeaderMap) -> Result<(), crate::AuthError> {
+                headers.insert("x-api-key", HeaderValue::from_static("sk-ant-test"));
+                Ok(())
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "bad schema"
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let pool = RouteAwareClientPool::new_without_request_logging(
+            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+            ClientRouteClass::Api,
+        )
+        .with_legacy_custom_ca_fallback();
+        let transport = ReqwestTransport::from_route_aware_client_pool(pool);
+        let provider = Provider {
+            name: "Anthropic".to_string(),
+            base_url: server.uri(),
+            query_params: None,
+            headers: HeaderMap::new(),
+            retry: RetryConfig {
+                max_attempts: 3,
+                base_delay: Duration::from_millis(10),
+                retry_429: true,
+                retry_5xx: true,
+                retry_transport: true,
+            },
+            stream_idle_timeout: Duration::from_secs(5),
+        };
+        let client = AnthropicClient::new(transport, provider, Arc::new(TestAuth));
+        let err = match client
+            .stream_request(&sample_request(), 131_072, HeaderMap::new())
+            .await
+        {
+            Ok(_) => panic!("400 must fail without retrying"),
+            Err(err) => err,
+        };
+        let mapped = crate::map_api_error(err);
+        assert!(matches!(
+            mapped.details(),
+            codex_protocol::error::CodexErrorDetails::InvalidRequest(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn anthropic_supports_client_tool_search_roundtrip() {
+        let tools_raw: Arc<serde_json::value::RawValue> = serde_json::value::to_raw_value(&json!([
+            {
+                "type": "tool_search",
+                "execution": "client",
+                "description": "Search deferred tools",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "query": { "type": "string" } },
+                    "required": ["query"]
+                }
+            }
+        ]))
+        .unwrap()
+        .into();
+
+        let mut req = sample_request();
+        req.tools = Some(tools_raw.into());
+        req.input.push(ResponseItem::ToolSearchCall {
+            encrypted_content: None,
+            id: None,
+            status: None,
+            call_id: Some("search_0".to_string()),
+            execution: "client".to_string(),
+            arguments: json!({ "query": "mcp" }),
+            internal_chat_message_metadata_passthrough: None,
+        });
+        req.input.push(ResponseItem::ToolSearchOutput {
+            id: None,
+            call_id: Some("search_0".to_string()),
+            status: "completed".to_string(),
+            execution: "client".to_string(),
+            tools: vec![json!({ "name": "mcp__demo__ping" })],
+            internal_chat_message_metadata_passthrough: None,
+        });
+
+        let built = build_anthropic_request(&req, 4096);
+        assert_eq!(built.body.tools.len(), 1);
+        assert_eq!(built.body.tools[0].name, "tool_search");
+        assert!(built.tool_map.is_tool_search("tool_search"));
+
+        let sse_payload = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ts\",\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_ts\",\"name\":\"tool_search\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\":\\\"git\\\"}\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":4}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let body: ByteStream =
+            Box::pin(stream::iter(vec![Ok(Bytes::from_static(sse_payload.as_bytes()))]));
+        let (tx, mut rx) = mpsc::channel(16);
+        process_anthropic_sse(body, tx, Duration::from_secs(5), built.tool_map).await;
+
+        let mut got_search_call = false;
+        while let Some(evt) = rx.recv().await {
+            if let Ok(ResponseEvent::OutputItemDone(ResponseItem::ToolSearchCall {
+                call_id,
+                execution,
+                arguments,
+                ..
+            })) = evt
+            {
+                assert_eq!(call_id.as_deref(), Some("toolu_ts"));
+                assert_eq!(execution, "client");
+                assert_eq!(arguments["query"], "git");
+                got_search_call = true;
+            }
+        }
+        assert!(got_search_call);
     }
 }

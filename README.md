@@ -2,9 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx` (`0.179.0-slim.2`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
+**`slim-cdx` (`0.179.0-slim.4`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
 
-It keeps the core agent runtime, headless `exec` runner, native `apply_patch` engine, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, TUI/voice/V8 runtime bloat, and commercial boilerplate.
+It keeps the core agent runtime, interactive REPL + slash commands, headless `exec` runner, native `apply_patch` engine, multi-agent teamwork (`spawn_agent` / `multi_agent_v2`), plugins/skills/hooks, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, ratatui/voice/V8 runtime bloat, and commercial boilerplate.
 
 ## Key Capabilities
 
@@ -28,6 +28,12 @@ It keeps the core agent runtime, headless `exec` runner, native `apply_patch` en
 ## Usage
 
 ```bash
+# Interactive REPL with slash commands (`/plan`, `/compact`, `/review`, `/diff`, `/model`, `/skills`, `/mcp`, `/agents`, `/rewind`, `/exit`)
+slim-cdx
+slim-cdx resume --last
+slim-cdx fork --last
+slim-cdx agents
+
 # Headless execution against Anthropic Messages API
 slim-cdx exec \
   --provider anthropic \
@@ -38,6 +44,14 @@ slim-cdx exec \
 
 # Headless execution against OpenAI Chat Completions API
 slim-cdx exec --provider openai --json "Explain src/main.rs"
+
+# Diagnostics, features, plugins, debug, sessions, migrations, schemas
+slim-cdx doctor --json
+slim-cdx features list
+slim-cdx plugin list
+slim-cdx debug models --bundled
+slim-cdx migrate-rollouts --json
+slim-cdx app-server generate-json-schema --out ./schemas
 
 # Check version
 slim-cdx --version

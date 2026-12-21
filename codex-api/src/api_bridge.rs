@@ -198,6 +198,22 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
 
                 if status == http::StatusCode::BAD_REQUEST {
                     if let Some(error) = provider_error
+                        && error.get("type").and_then(Value::as_str)
+                            == Some("invalid_request_error")
+                        && error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .is_some_and(|msg| {
+                                let lower = msg.to_ascii_lowercase();
+                                lower.contains("prompt is too long")
+                                    || lower.contains("maximum context length")
+                                    || lower.contains("context length exceeded")
+                                    || lower.contains("exceeds the maximum context")
+                            })
+                    {
+                        return CodexErr::ContextWindowExceeded;
+                    }
+                    if let Some(error) = provider_error
                         && let Some(
                             code @ (CYBER_POLICY_ERROR_CODE
                             | BIO_POLICY_ERROR_CODE

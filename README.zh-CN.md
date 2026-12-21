@@ -2,9 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.179.0-slim.2`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
+**`slim-cdx`（`0.179.0-slim.4`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
 
-本项目保留了上游核心代理运行时、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、TUI/语音/V8 等冗余依赖以及商业策略样板内容。
+本项目保留了上游核心代理运行时、交互式 REPL 与斜杠命令、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、多代理协作（`spawn_agent` / `multi_agent_v2`）、插件/技能/钩子体系、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、ratatui/语音/V8 等冗余依赖以及商业策略样板内容。
 
 ## 核心特性
 
@@ -28,6 +28,12 @@
 ## 使用示例
 
 ```bash
+# 交互式会话与斜杠命令（/plan、/compact、/review、/diff、/model、/skills、/mcp、/agents、/rewind、/exit）
+slim-cdx
+slim-cdx resume --last
+slim-cdx fork --last
+slim-cdx agents
+
 # 使用 Anthropic Messages 协议无头执行
 slim-cdx exec \
   --provider anthropic \
@@ -38,6 +44,14 @@ slim-cdx exec \
 
 # 使用 OpenAI Chat Completions 协议无头执行
 slim-cdx exec --provider openai --json "解释 src/main.rs 的结构"
+
+# 诊断、特性开关、插件、调试、会话管理、迁移与 Schema 导出
+slim-cdx doctor --json
+slim-cdx features list
+slim-cdx plugin list
+slim-cdx debug models --bundled
+slim-cdx migrate-rollouts --json
+slim-cdx app-server generate-json-schema --out ./schemas
 
 # 查看版本
 slim-cdx --version
