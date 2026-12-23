@@ -1,0 +1,488 @@
+{
+  "build": "slim-cdx 0.179.0-slim.6",
+  "bytes": 257810944,
+  "sha256": "dcff8ca66ec3e7b6ea53c702367d0e337592208e7e5b717058b52c303c706e64",
+  "scope": "Windows x64, CreatePseudoConsole, cmd.exe and pwsh, isolated CODEX_HOME, loopback SSE. Windows Terminal UI and external APIs were not used.",
+  "console_fields": [
+    "input_code_page",
+    "output_code_page",
+    "stdin_mode",
+    "stdout_mode",
+    "stderr_mode"
+  ],
+  "cargo_passed": {
+    "api": 283,
+    "cli": 26,
+    "core": 3,
+    "arg0": 14
+  },
+  "conpty": [
+    {
+      "test": "test_bare_cmd",
+      "result": "passed",
+      "session": "cmd config=False calls=7 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_bare_pwsh",
+      "result": "passed",
+      "session": "pwsh config=False calls=7 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_config_cmd",
+      "result": "passed",
+      "session": "cmd config=True calls=7 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_config_pwsh",
+      "result": "passed",
+      "session": "pwsh config=True calls=7 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_explicit_config_wins",
+      "result": "passed",
+      "session": "cmd config=True calls=0 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_interrupt_and_idle_exit",
+      "result": "passed",
+      "session": "pwsh config=False calls=2 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_interrupt_cmd",
+      "result": "passed",
+      "session": "cmd config=False calls=2 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_openai_only",
+      "result": "passed",
+      "session": "cmd config=False calls=1 workspace=[]",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    },
+    {
+      "test": "test_tools",
+      "result": "passed",
+      "session": "cmd config=False calls=5 workspace=['标记.txt']",
+      "before": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "observed": [
+        [
+          936,
+          936,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          503,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          1008,
+          7,
+          7
+        ],
+        [
+          65001,
+          65001,
+          496,
+          7,
+          7
+        ]
+      ],
+      "after": [
+        936,
+        936,
+        503,
+        7,
+        7
+      ],
+      "exit": 0,
+      "remaining_console_pids": []
+    }
+  ],
+  "exec_probes": [
+    "test_chat_length_recovers: requests=2, exit=0, files=[]",
+    "test_cut_batch_is_discarded_and_complete_followup_runs: requests=3, exit=0, files=['created.txt']",
+    "test_empty_followup_cannot_mask_the_truncation: requests=2, exit=1, files=[]",
+    "test_empty_output_recovers: requests=2, exit=0, files=[]",
+    "test_exhaustion_fails_exec: requests=3, exit=1, files=[]",
+    "test_invalid_batch_without_a_limit_is_not_retried_or_executed: requests=1, exit=1, files=[]",
+    "test_native_responses_incomplete_stays_terminal: requests=1, exit=1, files=[]",
+    "test_round_five_fourth_step_recovers_without_replaying_prior_edits: requests=5, exit=0, files=['step0.txt', 'step1.txt', 'step2.txt']"
+  ],
+  "local_logs": [
+    "target/pty-bin.log",
+    "target/pty-d2-final.log",
+    "target/pty-{api,cli,core,arg0,release}.log"
+  ]
+}

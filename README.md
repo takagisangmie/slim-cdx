@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx` (`0.179.0-slim.5`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
+**`slim-cdx` (`0.179.0-slim.6`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
 
 It keeps the core agent runtime, interactive REPL + slash commands, headless `exec` runner, native `apply_patch` engine, multi-agent teamwork (`spawn_agent` / `multi_agent_v2`), plugins/skills/hooks, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, ratatui/voice/V8 runtime bloat, and commercial boilerplate.
 
@@ -27,6 +27,10 @@ It keeps the core agent runtime, interactive REPL + slash commands, headless `ex
   - Workspace path containment, secret redaction, sandbox modes, and process-tree cleanup are preserved from upstream `codex-rs`.
 
 ## Usage
+
+On Windows, set your provider's environment variables in the current shell and run `slim-cdx`. No configuration file or manual code page change is required. With only Anthropic credentials, the CLI selects Anthropic Messages. OpenAI credentials select Chat Completions, including when both sets are present. Explicit provider and model selections take precedence.
+
+The Windows prompt temporarily uses UTF-8 and restores the console on exit. Use Backspace and the arrow keys to edit. Use Ctrl+J for a line break, or end a line with a backslash and press Enter. Ctrl+C interrupts an active reply and exits at an idle prompt. At approval prompts enter `y` for one action, `s` for the session or `n` to decline.
 
 ```bash
 # Interactive REPL with slash commands (`/plan`, `/compact`, `/review`, `/diff`, `/model`, `/skills`, `/mcp`, `/agents`, `/rewind`, `/exit`)
@@ -90,6 +94,8 @@ cargo test -p codex-api --lib
 cargo build --release --bin slim-cdx
 # Probe bin/slim-cdx.exe or set SLIM_CDX_BIN to the freshly built executable.
 python scripts/test_max_tokens.py
+# Windows x64, Python 3 and PowerShell 7, with a local mock server
+python scripts/test_windows_console.py
 ```
 
 ## License

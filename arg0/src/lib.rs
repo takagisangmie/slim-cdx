@@ -195,7 +195,11 @@ fn prepare_path_env_var_with_aliases(
         Err(err) => {
             // It is possible that Codex will proceed successfully even if
             // creating helper aliases fails, so warn the user and move on.
-            eprintln!("WARNING: proceeding, even though we could not create PATH aliases: {err}");
+            // A temporary home deliberately disables PATH aliases. The bundled
+            // helpers are still available via the executable's absolute path.
+            if err.kind() != std::io::ErrorKind::InvalidInput {
+                eprintln!("Warning: optional PATH helpers unavailable: {err}");
+            }
             (None, package_path)
         }
     }

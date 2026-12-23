@@ -2,6 +2,8 @@ use crate::error::ApiError;
 use codex_protocol::ResponseUsageMetadata;
 use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
 use codex_protocol::config_types::Verbosity as VerbosityConfig;
+use codex_protocol::models::ContentItem;
+use codex_protocol::models::ReasoningItemContent;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultBody;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
@@ -582,3 +584,27 @@ impl Stream for ResponseStream {
         self.rx_event.poll_recv(cx)
     }
 }
+// Compatibility transports must open each item before its first delta.
+// Core assigns a stable ID to the pair of added/done events.
+pub(crate) fn assistant_text(text: String) -> ResponseItem {
+    ResponseItem::Message {
+        id: None,
+        role: "assistant".to_owned(),
+        content: vec![ContentItem::OutputText { text, annotations: None, logprobs: None }],
+        phase: None,
+        encrypted_content: None,
+        status: None,
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
+pub(crate) fn assistant_reasoning(text: String) -> ResponseItem {
+    ResponseItem::Reasoning {
+        id: None,
+        summary: Vec::new(),
+        content: Some(vec![ReasoningItemContent::ReasoningText { text }]),
+        encrypted_content: None,
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+

@@ -104,6 +104,7 @@ use codex_mcp::ResolvedMcpCatalog;
 use codex_model_provider::ChatgptBaseUrl;
 use codex_model_provider::DEFAULT_CHATGPT_BASE_URL;
 use codex_model_provider::ProviderCapabilities;
+use codex_model_provider_info::ANTHROPIC_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
@@ -4388,7 +4389,18 @@ impl Config {
         let mut model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
             .or(cfg.model_provider)
-            .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
+            .unwrap_or_else(|| {
+                // Keep explicit provider selections and the historical default when
+                // both families are configured. Never send a key to the other API.
+                let present = |key: &str| std::env::var(key).is_ok_and(|v| !v.trim().is_empty());
+                let anthropic = present("ANTHROPIC_API_KEY") || present("ANTHROPIC_AUTH_TOKEN");
+                let openai = present("OPENAI_API_KEY") || present("CODEX_API_KEY");
+                if anthropic && !openai {
+                    ANTHROPIC_PROVIDER_ID.to_owned()
+                } else {
+                    OPENAI_PROVIDER_ID.to_owned()
+                }
+            });
         // A saved selection can name a provider defined only by the required server.
         // Use the local default to fetch policy. Sessions require the applied bundle
         // and resolve the original selection again against its providers.

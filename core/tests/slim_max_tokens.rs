@@ -14,7 +14,8 @@ fn stream(id: usize, stop: &str, text: &str) -> String {
     ];
     if !text.is_empty() {
         events.extend([
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":text}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
             json!({"type":"content_block_stop","index":0}),
         ]);
     }

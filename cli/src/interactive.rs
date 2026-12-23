@@ -29,6 +29,7 @@ use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::SkillsListParams;
 use codex_app_server_protocol::SkillsListResponse;
 use codex_app_server_protocol::ThreadCompactStartParams;
+use codex_app_server_protocol::ThreadCompactStartResponse;
 use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -58,7 +59,6 @@ use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::SandboxModeCliArg;
 use codex_utils_cli::SharedCliOptions;
 use std::collections::HashMap;
-use std::io::BufRead;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
@@ -361,6 +361,19 @@ fn resolve_approval_and_sandbox(
     (approval, sandbox)
 }
 
+pub(super) fn cooked_line(prompt: &str) -> std::io::Result<Option<String>> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut input = String::new();
+    let n = std::io::stdin().read_line(&mut input)?;
+    Ok((n > 0).then_some(input))
+}
+
+#[cfg(windows)]
+use crate::windows_console::read_line;
+#[cfg(not(windows))]
+use cooked_line as read_line;
+
 async fn run_interactive_loop(
     mode: SessionStartMode,
     launch: InteractiveLaunchOptions,
@@ -370,6 +383,8 @@ async fn run_interactive_loop(
     mut config_overrides: CliConfigOverrides,
     loader_overrides: LoaderOverrides,
 ) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let _console = crate::windows_console::Console::enter();
     apply_launch_overrides(&launch, shared, &mut config_overrides);
     let (config, mut client) = crate::session_cmd::start_in_process_client(
         arg0_paths,
@@ -538,12 +553,12 @@ async fn run_interactive_loop(
     };
 
     println!(
-        "slim-cdx {} | session={} | provider={} | model={} | ctx={:?} | max_tokens={}",
+        "slim-cdx {} | session={} | provider={} | model={} | ctx={} | max_tokens={}",
         crate::SLIM_CDX_VERSION,
         state.thread_id,
         state.provider,
         state.model,
-        config.model_context_window,
+        config.model_context_window.map_or_else(|| "auto".to_owned(), |w| w.to_string()),
         config.max_output_tokens
     );
     println!("Type a prompt, or /help for slash commands (/exit to quit).");
@@ -551,37 +566,38 @@ async fn run_interactive_loop(
     if let Some(prompt_text) = initial_prompt {
         if !prompt_text.trim().is_empty() {
             if prompt_text.starts_with('/') {
-                let _ = handle_slash_command(&prompt_text, &mut client, &mut state, &config).await?;
+                if !handle_slash_command(&prompt_text, &mut client, &mut state, &config).await? {
+                    let _ = client.shutdown().await;
+                    return Ok(());
+                }
             } else {
                 run_turn(&mut client, &mut state, &prompt_text).await?;
             }
         }
     }
 
-    let stdin = std::io::stdin();
-    let mut reader = std::io::BufReader::new(stdin.lock());
     loop {
         let mode_tag = if state.plan_mode { "[plan]" } else { "" };
-        print!("\nslim-cdx{mode_tag}> ");
-        std::io::stdout().flush()?;
-
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 {
+        println!();
+        let Some(line) = read_line(&format!("slim-cdx{mode_tag}> "))? else {
             break;
-        }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         if trimmed.starts_with('/') {
-            if !handle_slash_command(trimmed, &mut client, &mut state, &config).await? {
-                break;
+            match handle_slash_command(trimmed, &mut client, &mut state, &config).await {
+                Ok(false) => break,
+                Ok(true) => {}
+                Err(err) => eprintln!("[command error] {err:#}"),
             }
             continue;
         }
 
-        run_turn(&mut client, &mut state, trimmed).await?;
+        if let Err(err) = run_turn(&mut client, &mut state, trimmed).await {
+            eprintln!("[turn error] {err:#}");
+        }
     }
 
     let _ = client.shutdown().await;
@@ -793,10 +809,9 @@ async fn resolve_or_pick_session(
             short_preview
         );
     }
-    print!("{prompt_label} [0..{}, empty=cancel]: ", threads.len() - 1);
-    std::io::stdout().flush()?;
-    let mut input = String::new();
-    std::io::stdin().read_line(&mut input)?;
+    let Some(input) = read_line(&format!("{prompt_label} [0..{}, empty=cancel]: ", threads.len() - 1))? else {
+        return Ok(None);
+    };
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -919,22 +934,56 @@ async fn run_turn(
 
     let turn_id = resp.turn.id;
     state.turn_ids.push(turn_id.clone());
+    follow_turn(client, state, turn_id).await
+}
 
+// Manual compaction acknowledges the request before publishing its turn ID.
+// Drain it through the same interrupt and error handling as a regular turn.
+async fn follow_turn(
+    client: &mut InProcessAppServerClient,
+    state: &mut InteractiveState,
+    mut turn_id: String,
+) -> anyhow::Result<()> {
+    let compact = turn_id.is_empty();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut streamed_any = false;
+    let mut streamed_commands = std::collections::HashSet::new();
+    #[cfg(windows)]
+    let turn_input = crate::windows_console::TurnInput::enter();
+    let interrupt = async {
+        #[cfg(windows)]
+        tokio::select! {
+            _ = turn_input.interrupted() => (),
+            _ = tokio::signal::ctrl_c() => (),
+        }
+        #[cfg(not(windows))]
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    tokio::pin!(interrupt);
+    let mut interrupt_sent = false;
     loop {
         tokio::select! {
-            ctrl_c = tokio::signal::ctrl_c() => {
-                if ctrl_c.is_ok() {
-                    let int_id = state.next_id();
-                    let _ = client.request(ClientRequest::TurnInterrupt {
-                        request_id: int_id,
-                        params: TurnInterruptParams {
-                            thread_id: state.thread_id.clone(),
-                            turn_id: turn_id.clone(),
-                        },
-                    }).await;
-                    eprintln!("\n[interrupt requested]");
-                }
+            _ = tokio::time::sleep_until(deadline), if turn_id.is_empty() => {
+                anyhow::bail!("Compaction did not start within 15 seconds");
+            }
+            _ = &mut interrupt, if !interrupt_sent => {
+                interrupt_sent = true;
+                eprintln!("\n[interrupt requested]");
+                let request = ClientRequest::TurnInterrupt {
+                    request_id: state.next_id(),
+                    params: TurnInterruptParams {
+                        thread_id: state.thread_id.clone(),
+                        turn_id: turn_id.clone(),
+                    },
+                };
+                // The server acknowledges only after completion. Keep draining
+                // events while it cancels the model stream and running tools.
+                let handle = client.request_handle();
+                tokio::spawn(async move {
+                    if let Err(err) = handle.request(request).await {
+                        eprintln!("[interrupt error] {err}");
+                    }
+                });
             }
             ev = client.next_event() => {
                 let Some(event) = ev else {
@@ -942,12 +991,16 @@ async fn run_turn(
                 };
                 match event {
                     InProcessServerEvent::ServerNotification(notif) => match *notif {
+                        ServerNotification::TurnStarted(start) if turn_id.is_empty() && start.thread_id == state.thread_id => {
+                            turn_id = start.turn.id;
+                        }
                         ServerNotification::AgentMessageDelta(d) if d.turn_id == turn_id => {
                             print!("{}", d.delta);
                             let _ = std::io::stdout().flush();
                             streamed_any = true;
                         }
                         ServerNotification::CommandExecutionOutputDelta(d) if d.turn_id == turn_id => {
+                            streamed_commands.insert(d.item_id.clone());
                             eprint!("{}", d.delta);
                         }
                         ServerNotification::TurnPlanUpdated(p) if p.turn_id == turn_id => {
@@ -963,13 +1016,13 @@ async fn run_turn(
                         }
                         ServerNotification::ThreadTokenUsageUpdated(u) => {
                             state.last_token_summary = Some(format!(
-                                "total={} in={} cached={} cache_write={} out={} ctx={:?}",
+                                "total={} in={} cached={} cache_write={} out={} ctx={}",
                                 u.token_usage.total.total_tokens,
                                 u.token_usage.total.input_tokens,
                                 u.token_usage.total.cached_input_tokens,
                                 u.token_usage.total.cache_write_input_tokens,
                                 u.token_usage.total.output_tokens,
-                                u.token_usage.model_context_window
+                                u.token_usage.model_context_window.map_or_else(|| "auto".to_string(), |w| w.to_string())
                             ));
                         }
                         ServerNotification::ItemStarted(item) if item.turn_id == turn_id => {
@@ -990,6 +1043,11 @@ async fn run_turn(
                             }
                         }
                         ServerNotification::ItemCompleted(item) if item.turn_id == turn_id => {
+                            if let ThreadItemPayload::CommandExecution { id, aggregated_output: Some(output), .. } = &item.item.payload
+                                && !streamed_commands.remove(id) && !output.is_empty()
+                            {
+                                eprintln!("{}", output.trim_end());
+                            }
                             if let ThreadItemPayload::AgentMessage { text, .. } = &item.item.payload {
                                 if !streamed_any && !text.is_empty() {
                                     println!("{text}");
@@ -1005,6 +1063,8 @@ async fn run_turn(
                             }
                             if matches!(done.turn.status, TurnStatus::Failed | TurnStatus::Interrupted) {
                                 eprintln!("[turn {:?}]", done.turn.status);
+                            } else if compact {
+                                println!("Compaction complete.");
                             }
                             break;
                         }
@@ -1098,10 +1158,7 @@ async fn handle_server_request(
                         println!("  [{}] {} - {}", idx, o.label, o.description);
                     }
                 }
-                print!("Answer: ");
-                std::io::stdout().flush()?;
-                let mut buf = String::new();
-                std::io::stdin().read_line(&mut buf)?;
+                let buf = read_line("Answer: ")?.unwrap_or_default();
                 let trimmed = buf.trim();
                 let resolved = if let Ok(idx) = trimmed.parse::<usize>() {
                     q.options
@@ -1157,15 +1214,16 @@ async fn handle_server_request(
 }
 
 fn prompt_yes_no_session(prompt: &str) -> char {
-    print!("{prompt}");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
+    let Ok(Some(line)) = read_line(prompt) else {
         return 'n';
-    }
-    match line.trim().to_ascii_lowercase().chars().next() {
-        Some('y') => 'y',
-        Some('s') | Some('a') => 's',
+    };
+    approval_choice(&line)
+}
+
+fn approval_choice(line: &str) -> char {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => 'y',
+        "s" | "session" | "a" => 's',
         _ => 'n',
     }
 }
@@ -1228,6 +1286,10 @@ async fn handle_slash_command(
         "/model" => {
             if arg.is_empty() {
                 println!("Current model: {} (provider: {})", state.model, state.provider);
+                if state.provider == "anthropic" {
+                    println!("Use /model <name> to select another model on this endpoint.");
+                    return Ok(true);
+                }
                 let id = state.next_id();
                 let list: ModelListResponse = client
                     .request_typed(ClientRequest::ModelList {
@@ -1268,29 +1330,38 @@ async fn handle_slash_command(
         }
         "/compact" => {
             let id = state.next_id();
-            let _ = client
-                .request(ClientRequest::ThreadCompactStart {
+            let _: ThreadCompactStartResponse = client
+                .request_typed(ClientRequest::ThreadCompactStart {
                     request_id: id,
                     params: ThreadCompactStartParams {
                         thread_id: state.thread_id.clone(),
                     },
                 })
                 .await?;
-            println!("Compaction triggered for session {}.", state.thread_id);
+            println!("Compacting conversation...");
+            follow_turn(client, state, String::new()).await?;
         }
         "/diff" => {
             let out = std::process::Command::new("git")
-                .args(["status", "--short"])
+                .args(["--no-optional-locks", "-c", "core.quotePath=false", "status", "--short"])
                 .current_dir(&state.cwd)
                 .output();
             match out {
+                Ok(res) if !res.status.success() => {
+                    println!("Git status unavailable: {}", String::from_utf8_lossy(&res.stderr).trim());
+                }
+                Ok(res) if res.stdout.is_empty() => println!("No local changes."),
                 Ok(res) => {
                     print!("{}", String::from_utf8_lossy(&res.stdout));
                     let diff = std::process::Command::new("git")
-                        .args(["diff"])
+                        .args(["-c", "core.quotePath=false", "diff", "--no-ext-diff"])
                         .current_dir(&state.cwd)
                         .output()?;
-                    print!("{}", String::from_utf8_lossy(&diff.stdout));
+                    if diff.status.success() {
+                        print!("{}", String::from_utf8_lossy(&diff.stdout));
+                    } else {
+                        println!("Git diff unavailable: {}", String::from_utf8_lossy(&diff.stderr).trim());
+                    }
                 }
                 Err(err) => println!("Unable to run git diff: {err}"),
             }
@@ -1538,6 +1609,17 @@ mod tests {
     use super::*;
     use clap::Parser;
     use tempfile::TempDir;
+
+    #[test]
+    fn approvals_require_an_explicit_answer() {
+        for answer in ["", "no", "not now", "y\ns", "yesterday", "session testing", "some command"] {
+            assert_eq!(approval_choice(answer), 'n');
+        }
+        assert_eq!(approval_choice(" Y\r\n"), 'y');
+        assert_eq!(approval_choice("yes"), 'y');
+        assert_eq!(approval_choice("S"), 's');
+        assert_eq!(approval_choice("session"), 's');
+    }
 
     #[test]
     fn parses_resume_fork_and_agents() {

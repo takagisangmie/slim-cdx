@@ -20,7 +20,6 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
-use codex_protocol::models::ReasoningItemContent;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
 use eventsource_stream::Eventsource;
@@ -675,6 +674,20 @@ pub async fn process_chat_completions_sse(
                 .and_then(Value::as_str)
                 && !reasoning.is_empty()
             {
+                if !text_buf.is_empty()
+                    && tx_event.send(Ok(ResponseEvent::OutputItemDone(
+                        crate::common::assistant_text(std::mem::take(&mut text_buf)),
+                    ))).await.is_err()
+                {
+                    return;
+                }
+                if reasoning_buf.is_empty()
+                    && tx_event.send(Ok(ResponseEvent::OutputItemAdded(
+                        crate::common::assistant_reasoning(String::new()),
+                    ))).await.is_err()
+                {
+                    return;
+                }
                 reasoning_buf.push_str(reasoning);
                 if tx_event
                     .send(Ok(ResponseEvent::ReasoningContentDelta {
@@ -690,6 +703,20 @@ pub async fn process_chat_completions_sse(
             if let Some(content) = delta.get("content").and_then(Value::as_str)
                 && !content.is_empty()
             {
+                if !reasoning_buf.is_empty()
+                    && tx_event.send(Ok(ResponseEvent::OutputItemDone(
+                        crate::common::assistant_reasoning(std::mem::take(&mut reasoning_buf)),
+                    ))).await.is_err()
+                {
+                    return;
+                }
+                if text_buf.is_empty()
+                    && tx_event.send(Ok(ResponseEvent::OutputItemAdded(
+                        crate::common::assistant_text(String::new()),
+                    ))).await.is_err()
+                {
+                    return;
+                }
                 text_buf.push_str(content);
                 if tx_event
                     .send(Ok(ResponseEvent::OutputTextDelta(content.to_string())))
@@ -741,41 +768,15 @@ pub async fn process_chat_completions_sse(
         }
     }
 
-    if !reasoning_buf.is_empty()
-        && tx_event
-            .send(Ok(ResponseEvent::OutputItemDone(
-                ResponseItem::Reasoning {
-                    id: None,
-                    summary: Vec::new(),
-                    content: Some(vec![ReasoningItemContent::ReasoningText {
-                        text: reasoning_buf,
-                    }]),
-                    encrypted_content: None,
-                    internal_chat_message_metadata_passthrough: None,
-                },
-            )))
-            .await
-            .is_err()
-    {
-        return;
-    }
-    if !text_buf.is_empty()
-        && tx_event
-            .send(Ok(ResponseEvent::OutputItemDone(ResponseItem::Message {
-                id: None,
-                role: "assistant".to_string(),
-                content: vec![ContentItem::OutputText {
-                    text: text_buf,
-                    annotations: None,
-                    logprobs: None,
-                }],
-                phase: None,
-                encrypted_content: None,
-                status: None,
-                internal_chat_message_metadata_passthrough: None,
-            })))
-            .await
-            .is_err()
+    let last_item = if !reasoning_buf.is_empty() {
+        Some(crate::common::assistant_reasoning(reasoning_buf))
+    } else if !text_buf.is_empty() {
+        Some(crate::common::assistant_text(text_buf))
+    } else {
+        None
+    };
+    if let Some(item) = last_item
+        && tx_event.send(Ok(ResponseEvent::OutputItemDone(item))).await.is_err()
     {
         return;
     }

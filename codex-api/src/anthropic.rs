@@ -904,6 +904,16 @@ pub async fn process_anthropic_sse(
                         },
                         _ => ActiveBlock::Other,
                     };
+                    let start = match &state {
+                        ActiveBlock::Text { text } => Some(crate::common::assistant_text(text.clone())),
+                        ActiveBlock::Thinking { .. } => Some(crate::common::assistant_reasoning(String::new())),
+                        _ => None,
+                    };
+                    if let Some(item) = start
+                        && tx_event.send(Ok(ResponseEvent::OutputItemAdded(item))).await.is_err()
+                    {
+                        return;
+                    }
                     blocks.insert(idx, state);
                 }
             }
@@ -1297,6 +1307,7 @@ mod tests {
             let (tx, mut rx) = mpsc::channel(32);
             process_anthropic_sse(body, tx, Duration::from_secs(5), WireToolMap::default()).await;
             assert!(matches!(rx.recv().await, Some(Ok(ResponseEvent::Created { .. }))));
+            assert!(matches!(rx.recv().await, Some(Ok(ResponseEvent::OutputItemAdded(ResponseItem::Message { .. })))));
             assert!(matches!(rx.recv().await, Some(Ok(ResponseEvent::OutputItemDone(
                 ResponseItem::Message { content, .. }
             ))) if matches!(content.as_slice(), [ContentItem::OutputText { text, .. }] if text == "Saved text")));

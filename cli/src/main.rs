@@ -38,6 +38,8 @@ mod debug_cmd;
 mod doctor;
 mod features_cmd;
 mod interactive;
+#[cfg(windows)]
+mod windows_console;
 mod mcp_cmd;
 mod mcp_login;
 mod migrate_cmd;
@@ -63,7 +65,7 @@ use session_cmd::DeleteCommand;
 use session_cmd::QueueCommand;
 use session_cmd::UnarchiveCommand;
 
-pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.5";
+pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.6";
 
 #[derive(Debug, Parser)]
 #[command(

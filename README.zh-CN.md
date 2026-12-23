@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.179.0-slim.5`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
+**`slim-cdx`（`0.179.0-slim.6`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
 
 本项目保留了上游核心代理运行时、交互式 REPL 与斜杠命令、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、多代理协作（`spawn_agent` / `multi_agent_v2`）、插件/技能/钩子体系、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、ratatui/语音/V8 等冗余依赖以及商业策略样板内容。
 
@@ -27,6 +27,10 @@
   - 保留上游工作区路径限制、密钥脱敏、权限审批与进程树清理机制。
 
 ## 使用示例
+
+Windows 用户在当前终端中设置服务商的环境变量后即可运行 `slim-cdx`，无需先创建配置文件或手动切换代码页。仅有 Anthropic 凭据时自动使用 Anthropic Messages。提供 OpenAI 凭据时默认使用 Chat Completions，包括同时设置两组凭据的情况。显式指定的服务商和模型优先。
+
+交互期间临时使用 UTF-8，退出时还原控制台设置。使用退格键和左右方向键编辑，按 Ctrl+J 换行，也可在行尾输入反斜杠后按回车。生成过程中按 Ctrl+C 中断当前回复，空闲时按 Ctrl+C 退出。审批时输入 `y` 批准一次、`s` 批准本次会话或 `n` 拒绝。
 
 ```bash
 # 交互式会话与斜杠命令（/plan、/compact、/review、/diff、/model、/skills、/mcp、/agents、/rewind、/exit）
@@ -90,6 +94,8 @@ cargo test -p codex-api --lib
 cargo build --release --bin slim-cdx
 # 默认测试 bin/slim-cdx.exe，也可将 SLIM_CDX_BIN 设为刚构建的可执行文件路径。
 python scripts/test_max_tokens.py
+# Windows x64、Python 3 和 PowerShell 7，使用本地模拟服务
+python scripts/test_windows_console.py
 ```
 
 ## 开源协议
