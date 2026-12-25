@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.179.0-slim.6`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
+**`slim-cdx`（`0.179.0-slim.7`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
 
 本项目保留了上游核心代理运行时、交互式 REPL 与斜杠命令、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、多代理协作（`spawn_agent` / `multi_agent_v2`）、插件/技能/钩子体系、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、ratatui/语音/V8 等冗余依赖以及商业策略样板内容。
 
@@ -85,15 +85,19 @@ env_key = "OPENAI_API_KEY"
 - `OPENAI_BASE_URL`、`OPENAI_API_KEY`（或 `CODEX_API_KEY`）、`OPENAI_MODEL`
 - `CODEX_MAX_TOKENS`、`CODEX_CONTEXT_WINDOW`
 
+接入 Command Code 等网关时，Messages、Chat Completions 和 Responses 三种协议都会自动发送 `session-id` 请求头。多轮对话、工具调用、重试、续写、上下文压缩和 `exec resume` 恢复会话时沿用同一标识，新会话自动分配新标识，无需手动配置固定值。Messages 和 Chat 保留用户配置的请求头，并省略程序自动生成的 Codex 专属元数据。
+
 ## 构建与测试
 
 ```bash
 cargo check --bin slim-cdx
 cargo test -p codex-apply-patch --lib
 cargo test -p codex-api --lib
+cargo test -p codex-core --test slim_session_headers --test slim_max_tokens
 cargo build --release --bin slim-cdx
 # 默认测试 bin/slim-cdx.exe，也可将 SLIM_CDX_BIN 设为刚构建的可执行文件路径。
 python scripts/test_max_tokens.py
+python scripts/test_session_headers.py
 # Windows x64、Python 3 和 PowerShell 7，使用本地模拟服务
 python scripts/test_windows_console.py
 ```

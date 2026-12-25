@@ -863,11 +863,24 @@ impl ModelClient {
     // ChatGPT derives cache affinity from the Responses session-id header. Keep the
     // actual session identity in turn metadata, hooks, and history/notes requests.
     fn responses_session_id(&self, metadata: &CodexResponsesMetadata) -> String {
-        if self.state.session_source.is_non_root_agent() {
+        let candidate = if self.state.session_source.is_non_root_agent() {
             metadata.session_id.clone()
         } else {
             self.session_derived_cache_key(metadata)
-        }
+        };
+        // Invalid affinity overrides must not suppress the header or generate a
+        // different ID per request. Both fallback identities survive resume.
+        [candidate.as_str(), metadata.session_id.as_str()]
+            .into_iter()
+            .map(str::trim)
+            .find(|id| {
+                (1..=256).contains(&id.len())
+                    && id.bytes().all(|b| (0x20..=0x7e).contains(&b))
+                    && !id.eq_ignore_ascii_case("null")
+                    && !id.eq_ignore_ascii_case("undefined")
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.state.thread_id.to_string())
     }
 
     /// Creates a fresh turn-scoped streaming session.
@@ -2405,7 +2418,9 @@ impl ResponsesHttpExecutor<'_> {
             let kind = codex_extension_api::ModelRequestKind::Generation;
             let contributors = &self.client.request_contributors;
             crate::model_request::check_budget(contributors, &thread_id, kind).await?;
-            let (transport, preparation) = turn_state.http.for_request(&client_setup).await?;
+            let wire_api = self.client.state.provider.info().wire_api;
+            let (transport, preparation) =
+                turn_state.http.for_request(&client_setup, wire_api).await?;
             // Another turn may have exhausted the budget during blocking work.
             if preparation == TransportPreparation::Blocking {
                 crate::model_request::check_budget(contributors, &thread_id, kind).await?;
@@ -2435,10 +2450,11 @@ impl ResponsesHttpExecutor<'_> {
                 request.input = input;
             }
             let http_completed = turn_state.http.start_request();
-            let wire_api = self.client.state.provider.info().wire_api;
             let max_tokens = sampling
                 .max_output_tokens
                 .unwrap_or(crate::config::DEFAULT_MAX_OUTPUT_TOKENS);
+            // Share only the conversation identity. options.extra_headers contains
+            // Responses-only metadata, feature flags and potentially attestation.
             let stream_result = match wire_api {
                 WireApi::Anthropic => {
                     codex_api::AnthropicClient::new(
@@ -2446,7 +2462,11 @@ impl ResponsesHttpExecutor<'_> {
                         client_setup.api_provider,
                         client_setup.api_auth,
                     )
-                    .stream_request(&request, max_tokens, ApiHeaderMap::new())
+                    .stream_request(
+                        &request,
+                        max_tokens,
+                        build_session_headers(options.session_id, None),
+                    )
                     .await
                 }
                 WireApi::Chat => {
@@ -2455,7 +2475,11 @@ impl ResponsesHttpExecutor<'_> {
                         client_setup.api_provider,
                         client_setup.api_auth,
                     )
-                    .stream_request(&request, max_tokens, ApiHeaderMap::new())
+                    .stream_request(
+                        &request,
+                        max_tokens,
+                        build_session_headers(options.session_id, None),
+                    )
                     .await
                 }
                 WireApi::Responses => {

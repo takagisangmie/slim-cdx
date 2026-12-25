@@ -1,6 +1,7 @@
 //! Scope the routing token and HTTP pool to one owner and turn. Rebuild and sign every request.
 
 use super::CurrentClientSetup;
+use super::WireApi;
 use codex_api::ReqwestTransport;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClient;
@@ -8,8 +9,9 @@ use codex_http_client::HttpClientFactory;
 use codex_http_client::HttpClientReuseKey;
 use codex_login::AuthOwner;
 use codex_login::default_client::ClientRedirectPolicy;
-use codex_login::default_client::create_client_for_route_with_settings;
+use codex_login::default_client::create_client_for_route_with_headers;
 use codex_login::default_client::default_headers;
+use codex_login::default_client::user_agent_headers;
 use codex_model_provider::ResponsesConnectionKey;
 use codex_protocol::error::Result;
 use std::sync::Arc;
@@ -70,7 +72,14 @@ impl ResponsesTransportCache {
     pub(super) async fn for_request(
         &mut self,
         setup: &CurrentClientSetup,
+        wire_api: WireApi,
     ) -> Result<(ReqwestTransport, TransportPreparation)> {
+        // Provider-configured headers are merged separately at the API layer.
+        // Do not silently reintroduce originator or residency via HTTP defaults.
+        let defaults = match wire_api {
+            WireApi::Responses => default_headers(),
+            WireApi::Anthropic | WireApi::Chat => user_agent_headers(),
+        };
         let key = TransportKey {
             connection: ResponsesConnectionKey::new(&setup.api_provider, setup.auth_revision),
             runtime_id: setup.runtime_id.clone(),
@@ -86,7 +95,7 @@ impl ResponsesTransportCache {
                 .completed
                 .as_mut()
                 .is_none_or(|rx| rx.try_recv().is_ok())
-            && cached.client.has_default_headers(&default_headers())
+            && cached.client.has_default_headers(&defaults)
         {
             let client = cached.client.clone();
             self.0 = previous;
@@ -107,12 +116,13 @@ impl ResponsesTransportCache {
         let settings = settings.map(Arc::new);
         let build_settings = settings.clone();
         let client = tokio::task::spawn_blocking(move || {
-            create_client_for_route_with_settings(
+            create_client_for_route_with_headers(
                 &factory,
                 &url,
                 ClientRouteClass::Api,
                 key.redirects,
                 build_settings,
+                defaults,
             )
         })
         .await?

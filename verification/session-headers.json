@@ -1,0 +1,92 @@
+{
+  "build": "slim-cdx 0.179.0-slim.7",
+  "target": "x86_64-pc-windows-gnu",
+  "bytes": 257766912,
+  "sha256": "193872b5384a3fb7959ee2f612d1f89d0f323581f54e3bbd397d48bf87e38fc7",
+  "build_command": "cargo build --bin slim-cdx --release --offline --locked -j 8",
+  "scope": "Windows x64, local HTTP SSE mock and Windows ConPTY. No external API requests or real credentials. Selected Cargo suites, not the full upstream workspace.",
+  "before": "On 0.179.0-slim.6 the custom Anthropic and Chat probes failed with HTTP 400 session_id_required on their first request. Responses passed.",
+  "checks": [
+    "Exactly one nonempty printable ASCII session-id of 1 to 256 bytes, excluding null and undefined.",
+    "Same ID after 502 retry, tool loop, Anthropic/Chat length continuation, cross-process exec resume and interactive /compact. Distinct IDs for fresh conversations.",
+    "Custom provider header preserved. No generated originator, thread-id, x-client-request-id, openai-beta, x-codex-*, x-openai-* or x-oai-* on Anthropic or Chat."
+  ],
+  "http_posts": 52,
+  "cases": [
+    "anthropic custom: 9 POSTs, 3 distinct sessions, retry, cut, tool, done, resume, fresh, interactive, compact, after",
+    "anthropic builtin: 9 POSTs, 3 distinct sessions, retry, cut, tool, done, resume, fresh, interactive, compact, after",
+    "chat builtin: 9 POSTs, 3 distinct sessions, retry, cut, tool, done, resume, fresh, interactive, compact, after",
+    "responses builtin: 8 POSTs, 3 distinct sessions, retry, tool, done, resume, fresh, interactive, compact, after",
+    "chat custom: 9 POSTs, 3 distinct sessions, retry, cut, tool, done, resume, fresh, interactive, compact, after",
+    "responses custom: 8 POSTs, 3 distinct sessions, retry, tool, done, resume, fresh, interactive, compact, after"
+  ],
+  "cargo": {
+    "core": {
+      "command": "cargo test --offline --locked -j 1 -p codex-core --test slim_session_headers --test slim_max_tokens --test slim_defaults -- --test-threads=1",
+      "passed": 6,
+      "ignored": 0,
+      "filtered": 0
+    },
+    "api": {
+      "command": "cargo test -p codex-api --offline --locked -j 1 --lib --test clients --test sse_end_to_end -- --test-threads=1",
+      "passed": 283,
+      "ignored": 0,
+      "filtered": 0
+    },
+    "cli": {
+      "command": "cargo test --offline --locked -j 1 -p codex-cli --bin slim-cdx --config 'profile.test.package.codex-cli.strip=\"symbols\"' -- --test-threads=1",
+      "passed": 26,
+      "ignored": 0,
+      "filtered": 0
+    },
+    "login": {
+      "command": "cargo test --offline --locked -j 2 -p codex-login --test slim_default_headers -- --test-threads=1",
+      "passed": 12,
+      "ignored": 0,
+      "filtered": 0
+    },
+    "provider": {
+      "command": "cargo test --offline --locked -j 1 -p codex-model-provider-info --lib -- --test-threads=1",
+      "passed": 47,
+      "ignored": 0,
+      "filtered": 0
+    }
+  },
+  "cargo_passed": 374,
+  "cargo_note": "Login tests used CARGO_HOME=target/session-cargo (absolute path), retained under target after automatic approval review blocked recursive cache deletion by policy. Missing serial_test and serial_test_derive 3.5.0 archives were checked against Cargo.lock before the offline retry.",
+  "exe_probes": {
+    "session_headers": {
+      "command": "python -B scripts/test_session_headers.py",
+      "passed": 6
+    },
+    "max_tokens": {
+      "command": "python -B scripts/test_max_tokens.py",
+      "passed": 8
+    },
+    "windows_console": {
+      "command": "python -B scripts/test_windows_console.py",
+      "passed": 9
+    }
+  },
+  "exe_passed": 23,
+  "limitation": "cargo test -p codex-login --lib default_client cannot compile the unrelated auth/storage_policy_tests.rs, which depends on the removed opentelemetry_sdk and ResourceMetrics.scope_metrics. The independent slim_default_headers target runs the unchanged default_client.rs tests and checks the public third-party defaults.",
+  "files": [
+    "login/tests/slim_default_headers.rs",
+    "README.md",
+    "README.zh-CN.md",
+    "cli/src/main.rs",
+    "core/src/client.rs",
+    "core/src/client/http_transport.rs",
+    "core/src/client_tests.rs",
+    "login/src/auth/default_client.rs",
+    "model-provider-info/src/lib.rs",
+    "model-provider-info/src/model_provider_info_tests.rs",
+    "core/tests/common/responses.rs",
+    "core/tests/slim_max_tokens.rs",
+    "core/tests/slim_session_headers.rs",
+    "scripts/test_session_headers.py",
+    "bin/slim-cdx.exe",
+    "bin/SHA256SUMS.txt",
+    "verification/session-headers.json"
+  ]
+}

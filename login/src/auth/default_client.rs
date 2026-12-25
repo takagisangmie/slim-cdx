@@ -282,11 +282,33 @@ pub fn create_client_for_route_with_settings(
     redirect_policy: ClientRedirectPolicy,
     settings: Option<Arc<HttpClientReuseKey>>,
 ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
+    create_client_for_route_with_headers(
+        http_client_factory,
+        request_url,
+        route_class,
+        redirect_policy,
+        settings,
+        default_headers(),
+    )
+}
+
+/// Select wire-specific defaults without changing proxy, TLS or redirect policy.
+pub fn create_client_for_route_with_headers(
+    http_client_factory: &HttpClientFactory,
+    request_url: &str,
+    route_class: ClientRouteClass,
+    redirect_policy: ClientRedirectPolicy,
+    settings: Option<Arc<HttpClientReuseKey>>,
+    headers: HeaderMap,
+) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
     let legacy_fallback = redirect_policy == ClientRedirectPolicy::Default
         || !http_client_factory.protects_sensitive_headers();
+    let builder = HttpClientBuilder::new()
+        .default_headers(headers)
+        .with_chatgpt_cloudflare_cookie_store();
     let builder = match redirect_policy {
-        ClientRedirectPolicy::Default => default_http_client_builder(),
-        ClientRedirectPolicy::Reject => default_http_client_builder().without_redirects(),
+        ClientRedirectPolicy::Default => builder,
+        ClientRedirectPolicy::Reject => builder.without_redirects(),
     };
     let builder = match settings {
         Some(key) => builder.with_reuse_key(key),
@@ -513,12 +535,17 @@ pub(crate) fn create_default_auth_client(
     )
 }
 
-pub fn default_headers() -> HeaderMap {
+pub fn user_agent_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert("originator", originator().header_value);
     if let Ok(user_agent) = HeaderValue::from_str(&get_codex_user_agent()) {
         headers.insert(USER_AGENT, user_agent);
     }
+    headers
+}
+
+pub fn default_headers() -> HeaderMap {
+    let mut headers = user_agent_headers();
+    headers.insert("originator", originator().header_value);
     if let Some(requirement) = read_default_client_residency_requirement() {
         let value = match requirement {
             ResidencyRequirement::Us => HeaderValue::from_static("us"),

@@ -1316,9 +1316,14 @@ pub async fn mount_models_once_with_etag(
 
 /// Serve one Anthropic Messages stream per POST in registration order.
 pub async fn mount_messages_sequence(server: &MockServer, bodies: Vec<String>) {
+    mount_provider_sequence(server, "/v1/messages", bodies).await;
+}
+
+/// Serve SSE over a provider's actual HTTP endpoint, without a transport stub.
+pub async fn mount_provider_sequence(server: &MockServer, endpoint: &str, bodies: Vec<String>) {
     for body in bodies {
         Mock::given(method("POST"))
-            .and(wiremock::matchers::path("/v1/messages"))
+            .and(wiremock::matchers::path(endpoint))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("content-type", "text/event-stream")

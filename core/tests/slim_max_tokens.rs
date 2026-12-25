@@ -64,6 +64,12 @@ async fn exercise(bodies: Vec<String>) -> anyhow::Result<(usize, Vec<String>, Op
     let EventMsg::TurnComplete(done) = done else {
         unreachable!()
     };
+    let expected_id = test.session_configured.session_id.to_string();
+    for request in server.received_requests().await.unwrap() {
+        if request.url.path() == "/v1/messages" {
+            assert_eq!(request.headers["session-id"].to_str()?, expected_id.as_str());
+        }
+    }
     Ok((warnings, errors, done.last_agent_message))
 }
 

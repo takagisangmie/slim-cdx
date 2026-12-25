@@ -497,7 +497,7 @@ other non-default provider fields are not supported"
         Ok(headers)
     }
 
-    /// Builds an API provider with managed residency taking precedence over configured headers.
+    /// Apply the managed Codex residency header only to the Responses protocol.
     pub fn to_api_provider(&self, auth_mode: Option<AuthMode>) -> CodexResult<ApiProvider> {
         let default_base_url = if self.wire_api == WireApi::Anthropic {
             ANTHROPIC_DEFAULT_BASE_URL
@@ -521,7 +521,9 @@ other non-default provider fields are not supported"
             .unwrap_or_else(|| default_base_url.to_string());
 
         let mut headers = self.build_header_map()?;
-        if let Some(requirement) = read_managed_residency_requirement() {
+        if self.wire_api == WireApi::Responses
+            && let Some(requirement) = read_managed_residency_requirement()
+        {
             let value = match requirement {
                 ResidencyRequirement::Us => HeaderValue::from_static("us"),
             };

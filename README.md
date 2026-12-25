@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx` (`0.179.0-slim.6`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
+**`slim-cdx` (`0.179.0-slim.7`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
 
 It keeps the core agent runtime, interactive REPL + slash commands, headless `exec` runner, native `apply_patch` engine, multi-agent teamwork (`spawn_agent` / `multi_agent_v2`), plugins/skills/hooks, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, ratatui/voice/V8 runtime bloat, and commercial boilerplate.
 
@@ -85,15 +85,19 @@ Environment variables:
 - `OPENAI_BASE_URL`, `OPENAI_API_KEY` (or `CODEX_API_KEY`), `OPENAI_MODEL`
 - `CODEX_MAX_TOKENS`, `CODEX_CONTEXT_WINDOW`
 
+For gateways such as Command Code, Messages, Chat Completions and Responses automatically send a `session-id` header. The ID stays the same across turns, tool calls, retries, continuations, compaction and `exec resume`. A new conversation gets a new ID. You don't need to configure a static ID. Messages and Chat retain your provider headers and omit automatically generated Codex-specific metadata.
+
 ## Building & Testing
 
 ```bash
 cargo check --bin slim-cdx
 cargo test -p codex-apply-patch --lib
 cargo test -p codex-api --lib
+cargo test -p codex-core --test slim_session_headers --test slim_max_tokens
 cargo build --release --bin slim-cdx
 # Probe bin/slim-cdx.exe or set SLIM_CDX_BIN to the freshly built executable.
 python scripts/test_max_tokens.py
+python scripts/test_session_headers.py
 # Windows x64, Python 3 and PowerShell 7, with a local mock server
 python scripts/test_windows_console.py
 ```

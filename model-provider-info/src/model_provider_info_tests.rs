@@ -41,15 +41,30 @@ fn test_api_provider_applies_current_managed_residency() {
             "X-OpenAI-Internal-Codex-Residency".to_string() => "eu".into(),
             "x-provider-header".to_string() => "preserved".into(),
         }),
-        ..ModelProviderInfo::create_openai_provider(/*base_url*/ None)
+        ..ModelProviderInfo::create_responses_provider(/*base_url*/ None)
     };
     let original_info = info.clone();
     let previous_requirement = read_managed_residency_requirement();
     set_managed_residency_requirement(Some(ResidencyRequirement::Us));
     let managed = info.to_api_provider(/*auth_mode*/ None);
+    let other_providers = [WireApi::Anthropic, WireApi::Chat].map(|wire_api| {
+        ModelProviderInfo {
+            wire_api,
+            http_headers: Some(maplit::hashmap! {
+                "x-provider-header".to_string() => "preserved".into(),
+            }),
+            ..info.clone()
+        }
+        .to_api_provider(None)
+    });
     set_managed_residency_requirement(/*enforce_residency*/ None);
     let unmanaged = info.to_api_provider(/*auth_mode*/ None);
     set_managed_residency_requirement(previous_requirement);
+    for provider in other_providers {
+        let headers = provider.unwrap().headers;
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers["x-provider-header"], "preserved");
+    }
 
     assert_eq!(
         managed.expect("managed provider should resolve").headers,
