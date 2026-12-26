@@ -88,6 +88,10 @@ pub struct AnthropicMessagesRequest {
     pub model: String,
     pub max_tokens: i64,
     pub stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_config: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub system: Vec<AnthropicSystemBlock>,
     pub messages: Vec<AnthropicMessage>,
@@ -310,6 +314,32 @@ pub fn build_anthropic_request(
         );
     }
 
+    // Messages does not accept OpenAI verbosity or summary fields. Express
+    // presentation preferences in the static prefix before marking the cache.
+    let mut preferences = Vec::new();
+    if let Some(verbosity) = request.text.as_ref().and_then(|t| t.verbosity.as_ref()) {
+        preferences.push(format!("Answer verbosity: {}.", json!(verbosity).as_str().unwrap_or_default()));
+    }
+    if let Some(summary) = request.reasoning.as_ref().and_then(|r| r.summary) {
+        preferences.push(format!("Rationale summary: {summary}. Use only a user-facing explanation, never private reasoning."));
+    }
+    let effort = request.reasoning.as_ref().and_then(|r| r.effort.as_ref());
+    let output_config = match effort.map(|level| level.as_str()) {
+        Some(level @ ("low" | "medium" | "high" | "xhigh" | "max")) => Some(json!({"effort":level})),
+        Some("minimal") => Some(json!({"effort":"low"})),
+        Some("none" | "disabled") => {
+            preferences.push("Give a direct answer without extended deliberation.".into());
+            None
+        }
+        _ => None,
+    };
+    if !preferences.is_empty() {
+        system_blocks.push(AnthropicSystemBlock {
+            kind: "text",
+            text: preferences.join(" "),
+            cache_control: None,
+        });
+    }
     // Breakpoint 1: static system prompt.
     if let Some(last_system) = system_blocks.last_mut() {
         last_system.cache_control = Some(CacheControl::ephemeral());
@@ -353,6 +383,8 @@ pub fn build_anthropic_request(
             model: request.model.clone(),
             max_tokens: max_tokens.max(1),
             stream: true,
+            output_config,
+            service_tier: request.service_tier.clone().filter(|v| matches!(v.as_str(), "auto" | "standard_only")),
             system: system_blocks,
             messages,
             tools,

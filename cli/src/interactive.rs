@@ -97,6 +97,7 @@ impl From<ApprovalCliArg> for AskForApproval {
 }
 
 #[derive(Debug, Parser)]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
 pub struct ResumeCommand {
     /// Session id (UUID) or session name.
     pub session_id: Option<String>,
@@ -1024,6 +1025,13 @@ async fn follow_turn(
                                 u.token_usage.total.output_tokens,
                                 u.token_usage.model_context_window.map_or_else(|| "auto".to_string(), |w| w.to_string())
                             ));
+                        }
+                        ServerNotification::McpToolCallProgress(progress)
+                            if progress.turn_id == turn_id && progress.thread_id == state.thread_id => {
+                            let message = progress.message.replace(char::is_control, " ");
+                            if !message.trim().is_empty() {
+                                eprintln!("[mcp] {}", message.trim());
+                            }
                         }
                         ServerNotification::ItemStarted(item) if item.turn_id == turn_id => {
                             match &item.item.payload {

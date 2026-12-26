@@ -1549,12 +1549,6 @@ async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> an
         }
     }
 
-    impl crate::tools::sandboxing::Sandboxable for ProbeToolRuntime {
-        fn sandbox_preference(&self) -> codex_sandboxing::SandboxablePreference {
-            codex_sandboxing::SandboxablePreference::Auto
-        }
-    }
-
     impl crate::tools::sandboxing::ToolRuntime<TurnEnvironment, ()> for ProbeToolRuntime {
         fn turn_environment<'a>(&self, req: &'a TurnEnvironment) -> &'a TurnEnvironment {
             req
@@ -4619,10 +4613,9 @@ async fn set_rate_limits_updates_plan_type_when_present() {
 }
 
 #[test]
-fn prefers_structured_content_when_present() {
+fn structured_content_alone_remains_text() {
     let ctr = McpCallToolResult {
-        // Content present but should be ignored because structured_content is set.
-        content: vec![text_block("ignored")],
+        content: vec![],
         is_error: None,
         structured_content: Some(json!({
             "ok": true,
@@ -4792,19 +4785,25 @@ fn falls_back_to_content_when_structured_is_null() {
 }
 
 #[test]
-fn success_flag_reflects_is_error_true() {
+fn preserves_structured_error_and_explanation_on_failure() {
     let ctr = McpCallToolResult {
-        content: vec![text_block("unused")],
+        content: vec![text_block("execution_failed: file_not_found")],
         is_error: Some(true),
-        structured_content: Some(json!({ "message": "bad" })),
+        structured_content: Some(json!({"error_code": "INVALID_ARGUMENT"})),
         meta: None,
     };
 
-    let got = ctr.into_function_call_output_payload();
+    let got =
+        ctr.as_function_call_output_payload(codex_protocol::models::McpOutputMode::PreserveBoth);
     let expected = FunctionCallOutputPayload {
-        body: FunctionCallOutputBody::Text(
-            serde_json::to_string(&json!({ "message": "bad" })).unwrap(),
-        ),
+        body: FunctionCallOutputBody::ContentItems(vec![
+            FunctionCallOutputContentItem::InputText {
+                text: r#"{"error_code":"INVALID_ARGUMENT"}"#.into(),
+            },
+            FunctionCallOutputContentItem::InputText {
+                text: "execution_failed: file_not_found".into(),
+            },
+        ]),
         success: Some(false),
     };
 
@@ -7046,6 +7045,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
+        shutting_down: CancellationToken::new(),
         outcome_reporting: None,
         approval_publications: tokio_util::task::TaskTracker::new(),
         preserve_review_writes: false,
@@ -9352,6 +9352,7 @@ where
         is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
+        shutting_down: CancellationToken::new(),
         outcome_reporting: None,
         approval_publications: tokio_util::task::TaskTracker::new(),
         preserve_review_writes: false,
@@ -13342,7 +13343,7 @@ async fn fatal_tool_error_stops_turn_and_reports_error() {
     };
 
     let call = router
-        .build_tool_call(item.clone())
+        .build_tool_call(&item)
         .expect("build tool call")
         .expect("tool call present");
     let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));

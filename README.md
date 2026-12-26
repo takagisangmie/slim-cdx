@@ -2,9 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx` (`0.179.0-slim.7`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.179.0`, Apache-2.0).
+**`slim-cdx` (`0.180.0-slim.1`)** is a trimmed, standalone native Rust coding CLI built directly from the upstream [OpenAI Codex](https://github.com/openai/codex) `codex-rs` workspace (`rust-v0.180.0`, Apache-2.0).
 
 It keeps the core agent runtime, interactive REPL + slash commands, headless `exec` runner, native `apply_patch` engine, multi-agent teamwork (`spawn_agent` / `multi_agent_v2`), plugins/skills/hooks, shell/sandbox containment, and MCP client, while removing OTLP/Statsig/analytics telemetry, ChatGPT OAuth login walls, ratatui/voice/V8 runtime bloat, and commercial boilerplate.
+
+## Changes in 0.180.0-slim.1
+
+`slim-cdx exec --effort high --verbosity low --reasoning-summary concise "Inspect the failing test"` sets preferences for this run. The same three flags work with `slim-cdx review`. Responses uses native reasoning and text controls. Chat uses native effort and verbosity. Messages uses `output_config.effort` for supported levels. Chat and Messages express summary preferences in system text, as does Messages for verbosity. Check model support before requesting a specific effort or service tier.
+
+Use `--service-tier` for a new conversation, `--read-memories` or `--no-read-memories` for a fresh prompt or review, and `--approvals-reviewer` or `--web-search` with a local exec prompt. Automatic compaction now counts pending prompt text. Enable `features.mcp_2026_07_28 = true` for compatible MCP servers to return tasks and report progress in the terminal or JSONL. Set `features.mcp_direct_call_mixed_output = true` to retain distinct text alongside structured MCP results.
 
 ## Key Capabilities
 
@@ -98,6 +104,7 @@ cargo build --release --bin slim-cdx
 # Probe bin/slim-cdx.exe or set SLIM_CDX_BIN to the freshly built executable.
 python scripts/test_max_tokens.py
 python scripts/test_session_headers.py
+python scripts/test_180.py
 # Windows x64, Python 3 and PowerShell 7, with a local mock server
 python scripts/test_windows_console.py
 ```

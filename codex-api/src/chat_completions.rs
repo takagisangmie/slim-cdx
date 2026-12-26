@@ -52,6 +52,13 @@ pub fn build_chat_completions_request(
     let (wire_tools, tool_map) = convert_wire_tools(request.tools.as_ref());
     let has_tools = !wire_tools.is_empty();
     let mut messages: Vec<Value> = Vec::new();
+    // Chat has no native reasoning.summary field. Keep the presentation
+    // preference in the stable system prefix instead of sending unknown keys.
+    if let Some(summary) = request.reasoning.as_ref().and_then(|r| r.summary) {
+        messages.push(json!({"role": "system", "content": format!(
+            "Rationale summary: {summary}. Use only a user-facing explanation, never private reasoning."
+        )}));
+    }
     let mut pending_tool_calls: Vec<Value> = Vec::new();
     let mut pending_assistant_text = String::new();
     let mut active_tool_call_ids: HashSet<String> = HashSet::new();
@@ -297,6 +304,15 @@ pub fn build_chat_completions_request(
         "stream_options": { "include_usage": true },
         "max_tokens": max_tokens.max(1),
     });
+    if let Some(effort) = request.reasoning.as_ref().and_then(|r| r.effort.as_ref()) {
+        body["reasoning_effort"] = json!(effort);
+    }
+    if let Some(verbosity) = request.text.as_ref().and_then(|t| t.verbosity.as_ref()) {
+        body["verbosity"] = json!(verbosity);
+    }
+    if let Some(tier) = &request.service_tier {
+        body["service_tier"] = json!(tier);
+    }
     if !tools.is_empty()
         && let Some(obj) = body.as_object_mut()
     {

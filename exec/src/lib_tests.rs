@@ -8,23 +8,12 @@ use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_utils_absolute_path::test_support::PathBufExt;
 use codex_utils_absolute_path::test_support::test_path_buf;
-use opentelemetry::trace::TraceContextExt;
-use opentelemetry::trace::TraceId;
-use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_sdk::trace::SdkTracerProvider;
 use pretty_assertions::assert_eq;
 use std::io;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
 use tempfile::tempdir;
-use tracing_opentelemetry::OpenTelemetrySpanExt;
-
-fn test_tracing_subscriber() -> impl tracing::Subscriber + Send + Sync {
-    let provider = SdkTracerProvider::builder().build();
-    let tracer = provider.tracer("codex-exec-tests");
-    tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer))
-}
 
 #[derive(Clone)]
 struct TestLogWriter {
@@ -82,27 +71,21 @@ fn exec_default_stderr_filter_suppresses_otel_self_diagnostics() {
 }
 
 #[test]
-fn exec_root_span_can_be_parented_from_trace_context() {
-    let subscriber = test_tracing_subscriber();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
+fn slim_exec_ignores_external_trace_context() {
     let parent = codex_protocol::protocol::W3cTraceContext {
         traceparent: Some("00-00000000000000000000000000000077-0000000000000088-01".into()),
         tracestate: Some("vendor=value".into()),
     };
     let exec_span = exec_root_span();
-    assert!(set_parent_from_w3c_trace_context(&exec_span, &parent));
-
-    let trace_id = exec_span.context().span().span_context().trace_id();
-    assert_eq!(
-        trace_id,
-        TraceId::from_hex("00000000000000000000000000000077").expect("trace id")
-    );
+    assert!(!set_parent_from_w3c_trace_context(&exec_span, &parent));
+    assert!(codex_otel::span_w3c_trace_context(&exec_span).is_none());
 }
 
 #[test]
 fn builds_uncommitted_review_request() {
     let args = ReviewArgs {
+        memory: Default::default(),
+        new_conversation: Default::default(),
         uncommitted: true,
         base: None,
         commit: None,
@@ -122,6 +105,8 @@ fn builds_uncommitted_review_request() {
 #[test]
 fn builds_commit_review_request_with_title() {
     let args = ReviewArgs {
+        memory: Default::default(),
+        new_conversation: Default::default(),
         uncommitted: false,
         base: None,
         commit: Some("123456789".to_string()),
@@ -144,6 +129,8 @@ fn builds_commit_review_request_with_title() {
 #[test]
 fn builds_custom_review_request_trims_prompt() {
     let args = ReviewArgs {
+        memory: Default::default(),
+        new_conversation: Default::default(),
         uncommitted: false,
         base: None,
         commit: None,
@@ -286,6 +273,29 @@ fn goal_updates_take_effect_in_turn_completion_order() {
 }
 
 #[test]
+fn mcp_progress_is_filtered_to_the_primary_turn() {
+    let progress = ServerNotification::McpToolCallProgress(
+        codex_app_server_protocol::McpToolCallProgressNotification {
+            thread_id: "thread-1".to_string(),
+            turn_id: "turn-1".to_string(),
+            item_id: "call-1".to_string(),
+            message: "Queued".to_string(),
+        },
+    );
+    let outcomes = [
+        ("thread-1", "turn-1"),
+        ("thread-2", "turn-1"),
+        ("thread-1", "turn-2"),
+    ]
+    .map(|(thread_id, turn_id)| {
+        should_process_notification(
+            &progress, thread_id, turn_id, /*cloud_turn_started*/ None,
+        )
+    });
+    assert_eq!(outcomes, [true, false, false]);
+}
+
+#[test]
 fn runtime_warnings_are_filtered_to_the_primary_thread() {
     let primary_thread_id = "thread-1";
     let turn_id = "turn-1";
@@ -374,6 +384,7 @@ async fn resume_lookup_model_providers_filters_only_last_lookup() {
     config.model_provider_id = "test-provider".to_string();
 
     let last_args = crate::cli::ResumeArgs {
+        prompt_options: Default::default(),
         session_id: None,
         last: true,
         all: false,
@@ -381,6 +392,7 @@ async fn resume_lookup_model_providers_filters_only_last_lookup() {
         prompt: None,
     };
     let named_args = crate::cli::ResumeArgs {
+        prompt_options: Default::default(),
         session_id: Some("named-session".to_string()),
         last: false,
         all: false,

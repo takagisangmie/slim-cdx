@@ -2,9 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**`slim-cdx`（`0.179.0-slim.7`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.179.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
+**`slim-cdx`（`0.180.0-slim.1`）** 是基于上游 [OpenAI Codex](https://github.com/openai/codex) `codex-rs` 工作区（`rust-v0.180.0`，Apache-2.0 协议）裁剪改造的独立原生 Rust 命令行编程助手。
 
 本项目保留了上游核心代理运行时、交互式 REPL 与斜杠命令、无头执行模式（`exec`）、原生 Rust `apply_patch` 补丁引擎、多代理协作（`spawn_agent` / `multi_agent_v2`）、插件/技能/钩子体系、Shell 与沙箱隔离机制以及 MCP 客户端；同时彻底移除了 OTLP/Statsig/Analytics 遥测上报、ChatGPT OAuth 登录强制限制、ratatui/语音/V8 等冗余依赖以及商业策略样板内容。
+
+## 0.180.0-slim.1 更新
+
+例如，运行 `slim-cdx exec --effort high --verbosity low --reasoning-summary concise "检查失败的测试"` 可单独设置本次请求的推理强度、回答详略和摘要样式。`slim-cdx review` 也支持这三个参数。Responses 使用原生推理和文本选项，Chat 使用原生强度和详略字段，Messages 对支持的强度使用 `output_config.effort`。Chat 和 Messages 通过系统文本传递摘要偏好，Messages 的回答详略也采用这种方式。指定强度和服务等级前，请确认所用模型支持这些选项。
+
+新会话可指定 `--service-tier`，新任务或审查可使用 `--read-memories`、`--no-read-memories`，本地执行任务可使用 `--approvals-reviewer`、`--web-search`。自动压缩会预先计入待发送的提示文本。设置 `features.mcp_2026_07_28 = true` 后，兼容的 MCP 服务可返回任务，并在终端或 JSONL 中报告进度。设置 `features.mcp_direct_call_mixed_output = true` 可以在结构化结果之外保留内容不同的文本。
 
 ## 核心特性
 
@@ -98,6 +104,7 @@ cargo build --release --bin slim-cdx
 # 默认测试 bin/slim-cdx.exe，也可将 SLIM_CDX_BIN 设为刚构建的可执行文件路径。
 python scripts/test_max_tokens.py
 python scripts/test_session_headers.py
+python scripts/test_180.py
 # Windows x64、Python 3 和 PowerShell 7，使用本地模拟服务
 python scripts/test_windows_console.py
 ```

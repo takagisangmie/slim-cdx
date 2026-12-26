@@ -379,6 +379,9 @@ pub struct ModelClient {
     agent_identity_policy: AgentIdentityAuthPolicy,
     prompt_cache_key_policy: PromptCacheKey,
     session_id_override: Option<String>,
+    configured_effort: Option<ReasoningEffortConfig>,
+    configured_summary: Option<ReasoningSummaryConfig>,
+    configured_tier: Option<String>,
     codex_responses_headers: Option<Arc<CodexResponsesHeaders>>,
     event_sender: Option<Sender<ProtocolEvent>>,
     http_client_factory: HttpClientFactory,
@@ -751,6 +754,9 @@ impl ModelClient {
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
             session_id_override: None,
+            configured_effort: None,
+            configured_summary: None,
+            configured_tier: None,
             codex_responses_headers: None,
             usage_attribution_policy: UsageAttributionPolicy::default(),
             event_sender: None,
@@ -775,6 +781,13 @@ impl ModelClient {
         policy: crate::rollout_budget::ThreadBudgetPolicy,
     ) -> Self {
         self.budget_policy = Some(policy);
+        self
+    }
+
+    pub(crate) fn with_configured_controls(mut self, config: &crate::config::Config) -> Self {
+        self.configured_effort = config.model_reasoning_effort.clone();
+        self.configured_summary = config.model_reasoning_summary;
+        self.configured_tier.clone_from(&config.service_tier);
         self
     }
 
@@ -1463,7 +1476,16 @@ impl ModelClient {
                 }
             }
         }
-        let reasoning = self.build_reasoning(model_info, effort, summary);
+        // Direct gateways often have no model catalog. Honor explicit preferences
+        // without sending inferred OpenAI defaults to other wire protocols.
+        let wire = self.state.provider.info().wire_api;
+        let mut reasoning = self.build_reasoning(model_info, effort, summary);
+        if wire != WireApi::Responses {
+            reasoning.effort.clone_from(&self.configured_effort);
+            reasoning.summary = self.configured_summary;
+        } else if let Some(explicit) = self.configured_summary {
+            reasoning.summary = (explicit != ReasoningSummaryConfig::None).then_some(explicit);
+        }
         let stream_options = (self.state.concurrent_reasoning_summaries_enabled
             && is_openai
             && reasoning.summary.is_some())
@@ -1474,15 +1496,11 @@ impl ModelClient {
         if self.state.output_token_replay_enabled && is_openai {
             include.push("output.encrypted_content".to_string());
         }
-        let verbosity = if model_info.support_verbosity {
+        let verbosity = if wire != WireApi::Responses || self.state.model_verbosity.is_some() {
+            self.state.model_verbosity
+        } else if model_info.support_verbosity {
             self.state.model_verbosity.or(model_info.default_verbosity)
         } else {
-            if self.state.model_verbosity.is_some() {
-                warn!(
-                    "model_verbosity is set but ignored as the model does not support verbosity: {}",
-                    model_info.slug
-                );
-            }
             None
         };
         let text = create_text_param_for_request(
@@ -1492,6 +1510,7 @@ impl ModelClient {
         );
         let service_tier = model_info
             .service_tier_for_request(service_tier)
+            .or_else(|| self.configured_tier.clone().filter(|tier| tier != "default"))
             .filter(|tier| {
                 provider_allows_service_tier(self.state.provider.info(), model_info, tier)
             });

@@ -50,6 +50,7 @@ members = [
     "guardian-context",
     "hooks",
     "history",
+    "message-history",
     "http-client",
     "http-headers-helper",
     "secrets",
@@ -133,6 +134,7 @@ members = [
     "utils/git-discovery",
     "utils/head-tail-buffer",
     "utils/image",
+    "utils/json-equality",
     "utils/json-to-toml",
     "utils/home-dir",
     "utils/process",
@@ -171,7 +173,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.179.0"
+version = "0.180.0"
 # Track the edition for all workspace crates in one place. Individual
 # crates can still override this value, but keeping it here means new
 # crates created with `cargo new -w ...` automatically inherit the 2024
@@ -325,6 +327,7 @@ codex-utils-git-discovery = { path = "utils/git-discovery" }
 codex-utils-head-tail-buffer = { path = "utils/head-tail-buffer" }
 codex-utils-home-dir = { path = "utils/home-dir" }
 codex-utils-image = { path = "utils/image" }
+codex-utils-json-equality = { path = "utils/json-equality" }
 codex-utils-json-to-toml = { path = "utils/json-to-toml" }
 codex-utils-model-facing-id = { path = "utils/model-facing-id" }
 codex-utils-oss = { path = "utils/oss" }

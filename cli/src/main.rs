@@ -65,7 +65,7 @@ use session_cmd::DeleteCommand;
 use session_cmd::QueueCommand;
 use session_cmd::UnarchiveCommand;
 
-pub const SLIM_CDX_VERSION: &str = "0.179.0-slim.7";
+pub const SLIM_CDX_VERSION: &str = "0.180.0-slim.1";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -166,6 +166,9 @@ enum Subcommand {
 
 #[derive(Debug, Parser)]
 struct ReviewCommand {
+    #[clap(flatten)]
+    conversation: codex_exec::ConversationOptions,
+
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
@@ -312,6 +315,7 @@ async fn dispatch(cli: MultitoolCli, arg0_paths: Arg0DispatchPaths) -> anyhow::R
         subcommand,
     } = cli;
 
+    let root_auto_review = shared.auto_review;
     shared.take_auto_review_config_overrides(&mut config_overrides);
 
     match subcommand {
@@ -337,6 +341,7 @@ async fn dispatch(cli: MultitoolCli, arg0_paths: Arg0DispatchPaths) -> anyhow::R
             Box::pin(codex_exec::run_main(exec_cli, arg0_paths)).await
         }
         Some(Subcommand::Exec(mut exec_cli)) => {
+            exec_cli.root_auto_review = root_auto_review;
             exec_cli.shared.inherit_exec_root_options(&shared);
             exec_cli
                 .config_overrides
@@ -348,12 +353,14 @@ async fn dispatch(cli: MultitoolCli, arg0_paths: Arg0DispatchPaths) -> anyhow::R
             Ok(())
         }
         Some(Subcommand::Review(ReviewCommand {
+            conversation,
             strict_config,
             trust,
             args: review_args,
         })) => {
             let mut exec_cli = ExecCli::try_parse_from(["slim-cdx", "exec"])?;
             exec_cli.shared.inherit_exec_root_options(&shared);
+            exec_cli.conversation = conversation;
             exec_cli.command = Some(ExecCommand::Review(review_args));
             exec_cli.trust = trust;
             exec_cli.strict_config = strict_config;

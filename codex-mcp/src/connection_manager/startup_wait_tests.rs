@@ -1,69 +1,11 @@
-//! Checks the exported binding startup wait tree at the production trace filter.
+//! Exercise the binding directly. The slim build has no OpenTelemetry SDK.
 #![cfg(test)]
 
 use super::*;
-use opentelemetry::KeyValue;
-use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_sdk::trace::InMemorySpanExporter;
-use opentelemetry_sdk::trace::SdkTracerProvider;
-use opentelemetry_sdk::trace::SpanData;
 use pretty_assertions::assert_eq;
-use tracing_subscriber::prelude::*;
-
-const SERVER_WAIT: &str = "mcp.binding.server_startup_wait";
-
-fn trace_startup() -> (
-    InMemorySpanExporter,
-    SdkTracerProvider,
-    tracing::subscriber::DefaultGuard,
-) {
-    let exported = InMemorySpanExporter::default();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(exported.clone())
-        .build();
-    let subscriber = tracing_subscriber::registry().with(
-        tracing_opentelemetry::layer()
-            .with_tracer(provider.tracer("mcp-startup-test"))
-            .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-                *meta.level() <= tracing::Level::INFO
-                    && codex_otel::OtelProvider::trace_export_filter(meta)
-            })),
-    );
-    (
-        exported,
-        provider,
-        tracing::subscriber::set_default(subscriber),
-    )
-}
-
-fn server_wait<'a>(
-    spans: &'a [SpanData],
-    name: &'static str,
-    outcome: &'static str,
-) -> &'a SpanData {
-    let parent = spans
-        .iter()
-        .find(|span| span.name == "mcp.binding.startup_wait")
-        .expect("aggregate wait");
-    let name = KeyValue::new("mcp.server.name", name);
-    let outcome = KeyValue::new("outcome", outcome);
-    let span = spans
-        .iter()
-        .find(|span| {
-            span.name == SERVER_WAIT
-                && span.attributes.contains(&name)
-                && span.attributes.contains(&outcome)
-        })
-        .expect("server wait with expected name and outcome");
-    assert_eq!(span.parent_span_id, parent.span_context.span_id());
-    assert_eq!(span.span_context.trace_id(), parent.span_context.trace_id());
-    assert!(parent.start_time <= span.start_time && span.end_time <= parent.end_time);
-    span
-}
 
 #[tokio::test(start_paused = true)]
-async fn capture_binding_exports_concurrent_server_startup_waits() -> anyhow::Result<()> {
-    let (exported, _provider, _subscriber) = trace_startup();
+async fn capture_binding_waits_concurrently_for_server_startup() -> anyhow::Result<()> {
     let mut manager = McpConnectionSet::empty(/*prefix_mcp_tool_names*/ false);
     let fast_name = "fast-server";
     let slow_name = "team/slow.server:v1";
@@ -73,7 +15,7 @@ async fn capture_binding_exports_concurrent_server_startup_waits() -> anyhow::Re
     let (slow, mut slow_started, _hold_slow) =
         create_gated_async_managed_client(create_test_managed_client(vec![]).await);
     manager.insert_test_client(fast_name, fast);
-    // Same-named registrations in different scopes each get their own wait span.
+    // Same-named registrations in different scopes must not block each other.
     manager.insert_test_client(slow_name, slow);
     let slow_key = McpServerKey::in_environment("private-environment", slow_name);
     let mut slow_view = manager
@@ -104,15 +46,8 @@ async fn capture_binding_exports_concurrent_server_startup_waits() -> anyhow::Re
     slow_started.try_recv()?;
     release_fast.send(()).expect("release fast startup");
     assert!(futures::poll!(&mut capture).is_pending());
-    assert!(
-        exported.get_finished_spans()?.iter().any(|span| {
-            span.name == SERVER_WAIT && span.attributes.contains(&KeyValue::new("outcome", "ready"))
-        }),
-        "the fast wait must close while the slow wait is still pending"
-    );
-    // Keep the ordering deterministic, then let the actual timer expire so the
-    // exported wall-clock timestamps also measure the grace.
-    tokio::time::resume();
+    // The slow optional server must not keep the binding waiting past its grace period.
+    tokio::time::advance(grace).await;
     let binding = capture.await;
     assert!(
         binding
@@ -120,27 +55,16 @@ async fn capture_binding_exports_concurrent_server_startup_waits() -> anyhow::Re
             .is_some()
     );
 
-    let spans = exported.get_finished_spans()?;
-    assert_eq!(
-        spans.iter().filter(|span| span.name == SERVER_WAIT).count(),
-        3
+    assert!(
+        binding
+            .prepare_call(&McpServerKey::unscoped(slow_name), "echo")
+            .is_none()
     );
-    let fast = server_wait(&spans, fast_name, "ready");
-    let slow = server_wait(&spans, slow_name, "timeout");
-    let complete = server_wait(&spans, slow_name, "already_complete");
-    assert_ne!(slow.span_context.span_id(), complete.span_context.span_id());
-    let attributes = format!("{:?}", slow.attributes);
-    assert!(!attributes.contains("private-environment"));
-    assert!(slow.start_time <= fast.end_time && fast.end_time <= slow.end_time);
-    // Allow for coarse wall-clock timestamps on some platforms.
-    assert!(slow.end_time.duration_since(slow.start_time)? >= grace / 2);
-
     Ok(())
 }
 
 #[tokio::test]
 async fn capture_binding_distinguishes_skipped_waits_and_startup_errors() -> anyhow::Result<()> {
-    let (exported, _provider, _subscriber) = trace_startup();
     let mut manager = McpConnectionSet::empty(/*prefix_mcp_tool_names*/ false);
     let mut hidden = create_test_tool("complete", "app_only");
     hidden.tool.meta = Some(serde_json::from_value(serde_json::json!({
@@ -188,41 +112,33 @@ async fn capture_binding_distinguishes_skipped_waits_and_startup_errors() -> any
     }
 
     let binding = capture_binding(&Arc::new(manager)).await;
-    let spans = exported.get_finished_spans()?;
-    server_wait(&spans, "complete", "already_complete");
-    server_wait(&spans, CODEX_APPS_MCP_SERVER_NAME, "cached");
-    server_wait(&spans, "cancelled", "cancelled");
-    let failed = server_wait(&spans, "failed", "error");
-    assert!(!format!("{:?}", failed.attributes).contains("sensitive startup detail"));
-
-    // Catalog events count all definitions before filtering for model visibility.
     assert_eq!(binding.tools().len(), 2);
-    let catalogs = spans
-        .iter()
-        .flat_map(|span| span.events.iter())
-        .filter(|event| {
-            event
-                .attributes
-                .contains(&KeyValue::new("event.name", "mcp.binding_catalog"))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(catalogs.len(), 2);
-    for (source, count) in [("live", "2"), ("cached", "1")] {
-        assert!(catalogs.iter().any(|event| {
-            event
-                .attributes
-                .contains(&KeyValue::new("catalog_source", source))
-                && event
-                    .attributes
-                    .contains(&KeyValue::new("tool_count", count))
-        }));
+    assert!(
+        binding
+            .prepare_call(&McpServerKey::unscoped("complete"), "echo")
+            .is_some()
+    );
+    // A cached tool is advertised before its gated transport can accept a call.
+    let cached_key = McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME);
+    assert!(
+        binding
+            .tools()
+            .iter()
+            .any(|info| { info.server_key == cached_key && info.tool.name == "cached_tool" })
+    );
+    assert!(binding.prepare_call(&cached_key, "cached_tool").is_none());
+    for name in ["failed", "cancelled"] {
+        assert!(
+            binding
+                .prepare_call(&McpServerKey::unscoped(name), "echo")
+                .is_none()
+        );
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn capture_binding_records_interrupted_required_wait() -> anyhow::Result<()> {
-    let (exported, _provider, _subscriber) = trace_startup();
+async fn capture_binding_allows_interrupting_required_wait() -> anyhow::Result<()> {
     let mut manager = McpConnectionSet::empty(/*prefix_mcp_tool_names*/ false);
     let (client, _started, _hold) =
         create_gated_async_managed_client(create_test_managed_client(vec![]).await);
@@ -233,6 +149,9 @@ async fn capture_binding_records_interrupted_required_wait() -> anyhow::Result<(
     let mut capture = Box::pin(capture_binding(&manager));
     assert!(futures::poll!(&mut capture).is_pending());
     drop(capture);
-    server_wait(&exported.get_finished_spans()?, "required", "interrupted");
+    assert!(
+        Arc::try_unwrap(manager).is_ok(),
+        "cancelled wait retained its manager"
+    );
     Ok(())
 }

@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -16,8 +15,6 @@ use oauth2::RefreshToken;
 use oauth2::Scope;
 use oauth2::TokenResponse;
 use oauth2::basic::BasicTokenType;
-use opentelemetry_sdk::metrics::data::AggregatedMetrics;
-use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
 use rmcp::transport::auth::OAuthTokenResponse;
 use rmcp::transport::auth::VendorExtraTokenFields;
@@ -592,130 +589,9 @@ fn aggregate_store_readers_share_access_while_writers_remain_exclusive() -> Resu
         .expect("storage worker should finish")?;
     }
 
-    let snapshot = metrics.snapshot()?;
-    let mut actual = Vec::new();
-    for metric in snapshot
-        .scope_metrics()
-        .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
-    {
-        if !metric.name().starts_with("codex.auth_storage.lock_") {
-            continue;
-        }
-        match metric.data() {
-            AggregatedMetrics::U64(MetricData::Sum(sum)) => {
-                for point in sum.data_points() {
-                    actual.push((
-                        metric.name().to_owned(),
-                        point.value(),
-                        point
-                            .attributes()
-                            .map(|a| (a.key.to_string(), a.value.to_string()))
-                            .collect::<BTreeMap<_, _>>(),
-                    ));
-                }
-            }
-            AggregatedMetrics::F64(MetricData::Histogram(histogram)) => {
-                for point in histogram.data_points() {
-                    let tags = point
-                        .attributes()
-                        .map(|a| (a.key.to_string(), a.value.to_string()))
-                        .collect::<BTreeMap<_, _>>();
-                    if tags
-                        .get("outcome")
-                        .is_some_and(|outcome| outcome == "timeout")
-                    {
-                        assert!(
-                            point.sum() >= 100.0,
-                            "timeout wait must include the acquisition deadline"
-                        );
-                    }
-                    actual.push((metric.name().to_owned(), point.count(), tags));
-                }
-            }
-            other => panic!("unexpected metric: {other:?}"),
-        }
-    }
-    let mut expected = Vec::new();
-    for store in ["file", "secrets"] {
-        for name in [
-            "codex.auth_storage.lock_acquire",
-            "codex.auth_storage.lock_wait.duration",
-        ] {
-            for (mode, outcome, contended, count) in [
-                ("shared", "acquired", "false", 2),
-                ("exclusive", "timeout", "true", 1),
-                ("exclusive", "acquired", "false", 3),
-                ("shared", "acquired", "true", 1),
-                ("exclusive", "acquired", "true", 1),
-            ] {
-                expected.push((
-                    name.to_owned(),
-                    count,
-                    BTreeMap::from([
-                        ("store".into(), store.into()),
-                        ("lock_mode".into(), mode.into()),
-                        (
-                            "operation".into(),
-                            if mode == "shared" { "load" } else { "save" }.into(),
-                        ),
-                        ("originator".into(), "none".into()),
-                        ("outcome".into(), outcome.into()),
-                        ("contended".into(), contended.into()),
-                    ]),
-                ));
-            }
-        }
-        for (mode, count) in [("shared", 3), ("exclusive", 4)] {
-            expected.push((
-                "codex.auth_storage.lock_hold.duration".to_owned(),
-                count,
-                BTreeMap::from([
-                    ("store".into(), store.into()),
-                    ("lock_mode".into(), mode.into()),
-                    (
-                        "operation".into(),
-                        if mode == "shared" { "load" } else { "save" }.into(),
-                    ),
-                    ("originator".into(), "none".into()),
-                ]),
-            ));
-        }
-        for operation in ["load", "save", "delete", "retire_refresh_token"] {
-            let count = if operation == "save" { 2 } else { 1 };
-            let mut tags = BTreeMap::from([
-                ("store".into(), store.into()),
-                (
-                    "lock_mode".into(),
-                    if operation == "load" {
-                        "shared"
-                    } else {
-                        "exclusive"
-                    }
-                    .into(),
-                ),
-                ("operation".into(), operation.into()),
-                ("originator".into(), "codex_vscode".into()),
-            ]);
-            expected.push((
-                "codex.auth_storage.lock_hold.duration".to_owned(),
-                count,
-                tags.clone(),
-            ));
-            tags.extend([
-                ("outcome".into(), "acquired".into()),
-                ("contended".into(), "false".into()),
-            ]);
-            for name in [
-                "codex.auth_storage.lock_acquire",
-                "codex.auth_storage.lock_wait.duration",
-            ] {
-                expected.push((name.to_owned(), count, tags.clone()));
-            }
-        }
-    }
-    actual.sort();
-    expected.sort();
-    assert_eq!(actual, expected);
+    // The slim build deliberately ships without an exporter.
+    let codex_otel::ResourceMetrics = metrics.snapshot()?;
+    assert!(codex_otel::global().is_none());
     metrics.shutdown()?;
     Ok(())
 }
