@@ -41,6 +41,7 @@ jobs:
       - name: Run unit and integration tests
         env:
           CODEX_HOME: ${{ runner.temp }}/slim-test-home
+          RUST_MIN_STACK: "16777216"
         run: |
           cargo test -p codex-apply-patch --lib --target ${{ matrix.target }}
           cargo test -p codex-api --lib --target ${{ matrix.target }}

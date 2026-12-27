@@ -96,22 +96,37 @@ async fn exercise(seed: bool, inject: bool, large: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pending_text_triggers_one_summary_before_sampling() -> anyhow::Result<()> {
-    exercise(true, false, true).await
+fn run_exercise(seed: bool, inject: bool, large: bool) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(16 * 1024 * 1024)
+        .enable_all()
+        .build()?;
+    let handle = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || runtime.block_on(Box::pin(exercise(seed, inject, large))))?;
+    match handle.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn first_large_input_skips_empty_summary() -> anyhow::Result<()> {
-    exercise(false, false, true).await
+#[test]
+fn pending_text_triggers_one_summary_before_sampling() -> anyhow::Result<()> {
+    run_exercise(true, false, true)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pending_instruction_stays_with_input() -> anyhow::Result<()> {
-    exercise(true, true, true).await
+#[test]
+fn first_large_input_skips_empty_summary() -> anyhow::Result<()> {
+    run_exercise(false, false, true)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn short_followup_does_not_compact() -> anyhow::Result<()> {
-    exercise(true, false, false).await
+#[test]
+fn pending_instruction_stays_with_input() -> anyhow::Result<()> {
+    run_exercise(true, true, true)
+}
+
+#[test]
+fn short_followup_does_not_compact() -> anyhow::Result<()> {
+    run_exercise(true, false, false)
 }
